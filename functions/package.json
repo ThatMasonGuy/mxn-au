@@ -23,14 +23,19 @@
     "openai": "^7.2.0",
     "pdfkit": "^0.19.1",
     "resend": "^6.18.1",
-    "sharp": "^0.35.3",
+    "sharp": "^0.35.6",
     "unzipper": "^0.12.5"
   },
   "overrides": {
-    "brace-expansion": "5.0.9",
+    "archiver": {
+      "readdir-glob": "^4.0.0"
+    },
     "gcp-metadata": "8.1.2",
+    "google-gax@5": {
+      "rimraf": "^6.1.5"
+    },
     "http-proxy-agent": "^7.0.2",
-    "protobufjs": "^7.5.8",
+    "protobufjs": "^7.6.6",
     "retry-request": "^8.0.2",
     "teeny-request": "^10.1.2",
     "uuid": "11.1.1"
@@ -38,6 +43,6 @@
   "private": true,
   "allowScripts": {
     "@firebase/util@1.15.1": true,
-    "protobufjs@7.6.5": true
+    "protobufjs@7.6.6": true
   }
 }
