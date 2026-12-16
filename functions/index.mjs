@@ -49,7 +49,7 @@ export { botApiProxy } from './api/botApiProxy.mjs';
 
 // Everhomes Functions
 export { everhomesIdSighting } from './everhomes/idSighting.mjs';
-export { generateInspectionReport } from './everhomes/generateInspectionReport.mjs';
+export { generateInspectionReport, generateEverhomesReportTask } from './everhomes/generateInspectionReport.mjs';
 export {
     syncEverhomesDraft,
     uploadEverhomesDraftPhoto,

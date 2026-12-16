@@ -35,8 +35,9 @@
               <CheckCircle aria-hidden="true" class="h-6 w-6 shrink-0 text-emerald-400" />
               Report already submitted
             </h1>
-            <p v-if="reportState.submittedReport.status === 'processing'" class="mt-3 text-sm leading-6 text-slate-300">Your report has been submitted and is still being generated. Check again shortly for the completed report.</p>
-            <p v-else-if="reportState.submittedReport.status === 'regenerating'" class="mt-3 text-sm leading-6 text-slate-300">An updated version is being generated. You can open the current report below if it is available.</p>
+            <ReportGenerationProgress v-if="reportState.submittedReport.progress" :progress="reportState.submittedReport.progress" class="mt-3" />
+            <p v-else-if="reportState.submittedReport.status === 'processing'" class="mt-3 text-sm leading-6 text-slate-300">Your report is still being generated. Keep this page open and check again shortly.</p>
+            <p v-else-if="reportState.submittedReport.status === 'regenerating'" class="mt-3 text-sm leading-6 text-slate-300">An updated version is being generated. Keep this page open and check again shortly. You can open the current report below if it is available.</p>
             <p v-else-if="reportState.submittedReport.pdfUrl" class="mt-3 text-sm leading-6 text-slate-300">You can open the completed report below or start a new report.</p>
             <p v-else class="mt-3 text-sm leading-6 text-slate-300">The completed report's PDF link is unavailable. Contact an Everhomes administrator for a copy.</p>
           </div>
@@ -69,6 +70,17 @@
         </div>
         <p v-if="reportState.draftSync.status !== 'restoring'" class="mt-3 text-xs leading-5 text-slate-400">Your existing draft on this device has been kept.</p>
         </template>
+      </div>
+    </div>
+
+    <div v-else-if="reportState.pendingSubmissionId" class="mx-auto max-w-4xl px-4 py-10 sm:px-6 lg:px-8">
+      <div class="rounded-2xl border border-slate-600 bg-slate-900 px-5 py-8">
+        <h1 class="text-xl font-bold text-white">{{ schema.title }} submission</h1>
+        <template v-if="!submitModal.open">
+          <ReportGenerationProgress v-if="reportState.pendingGeneration" :progress="reportState.pendingGeneration" class="mt-3" />
+          <p v-else class="mt-3 text-sm leading-6 text-slate-300">Keep this page open and check the report status. Editing is paused until we confirm your submission. Checking won’t submit it again.</p>
+        </template>
+        <button ref="checkStatusButton" type="button" @click="openSubmit" class="mt-5 rounded-xl bg-teal-700 px-4 py-3 text-sm font-bold text-white hover:bg-teal-600">Check report status</button>
       </div>
     </div>
 
@@ -141,7 +153,7 @@
       :open="submitModal.open"
       :schema="schema"
       :reportState="reportState"
-      @close="submitModal.open = false"
+      @close="closeSubmit"
       @submitted="onSubmitted"
       @go-to="goToIssue"
     />
@@ -204,6 +216,7 @@ import ReportSetup         from '@/features/everhomes/components/ReportSetup.vue
 import SectionAccordion    from '@/features/everhomes/components/SectionAccordion.vue'
 import MarketingPhotoPanel from '@/features/everhomes/components/MarketingPhotoPanel.vue'
 import SubmitModal         from '@/features/everhomes/components/SubmitModal.vue'
+import ReportGenerationProgress from '@/features/everhomes/components/ReportGenerationProgress.vue'
 import ErrorLogModal       from '@/features/everhomes/components/ErrorLogModal.vue'
 import DraftRecoveryPanel from '@/features/everhomes/components/DraftRecoveryPanel.vue'
 
@@ -239,6 +252,7 @@ const reportState = useReportState(schema.value)
 
 // ─── Local UI state ───────────────────────────────────────────────────────────
 const submitModal = reactive({ open: false })
+const checkStatusButton = ref(null)
 const clearConfirm = reactive({ open: false, loading: false })
 const accordionRef = ref(null)
 const reportHeadingRef = ref(null)
@@ -274,6 +288,14 @@ async function startNewReport() {
 function openSubmit() {
   reportState.validationVisible = true
   submitModal.open = true
+}
+
+async function closeSubmit() {
+  submitModal.open = false
+  await nextTick()
+  // The original Submit button is gone while its checklist is locked.
+  if (checkStatusButton.value) checkStatusButton.value.focus()
+  else if (document.activeElement === document.body) reportHeadingRef.value?.focus()
 }
 
 async function goToIssue(issue) {

@@ -1,13 +1,58 @@
 import assert from 'node:assert/strict'
+import { createRequire } from 'node:module'
 import { Readable, Writable } from 'node:stream'
 import test from 'node:test'
 
 import { selectDirectRegenerationAssets } from '../functions/everhomes/regenerationAssets.mjs'
 import { writeReportZip } from '../functions/everhomes/reportZip.mjs'
+import { loadPhotoBatches, publishPackage, savePhotoBatch } from '../functions/everhomes/reportPackage.mjs'
 import {
   MAX_REPORT_PHOTO_BYTES,
   evaluateReportPhotoSize,
 } from '../src/features/everhomes/utils/reportPhotoPolicy.js'
+
+test('the assembled archive preserves the order and bytes of more than 32 saved parts', async () => {
+  const require = createRequire(new URL('../functions/package.json', import.meta.url))
+  const objects = new Map()
+  const bucket = {
+    file: name => ({
+      save: async buffer => objects.set(name, buffer),
+      download: async () => [objects.get(name)],
+      setMetadata: async () => {},
+    }),
+    async combine(paths, destination) {
+      assert.ok(paths.length >= 1 && paths.length <= 32)
+      objects.set(destination, Buffer.concat(paths.map(path => objects.get(path))))
+    },
+  }
+  const date = '2026-12-16'
+  const assets = Array.from({ length: 35 }, (_, index) => ({
+    asset: { storagePath: 'marketing/' + index + '.jpg' }, index, slotKey: 'hero',
+  }))
+  const roots = assets.map((_, i) => 'work/' + i)
+  const loadAsset = async asset => Buffer.from(asset.storagePath)
+  for (const [i, asset] of assets.entries()) {
+    await savePhotoBatch({ bucket, root: roots[i], batch: [asset], loadAsset, date })
+  }
+  const { headers, photoAssets } = await loadPhotoBatches(bucket, roots, assets)
+  assert.deepEqual(photoAssets, [])
+  const pdfBuffer = Buffer.from('synthetic report')
+  const size = await publishPackage({
+    bucket, roots, headers, date, pdfName: '../report.pdf', pdfBuffer,
+    zipName: 'report.zip', path: 'final.zip', root: 'work/last',
+  })
+  const packageBytes = objects.get('final.zip')
+  assert.equal(size, packageBytes.length)
+  const archive = await require('unzipper').Open.buffer(packageBytes)
+  const pdf = archive.files.pop()
+  assert.equal(pdf.path, date + '/report.pdf')
+  assert.deepEqual(await pdf.buffer(), pdfBuffer)
+  assert.equal(archive.files.length, assets.length)
+  for (const [i, file] of archive.files.entries()) {
+    assert.ok(file.path.startsWith(date + '/Photos/marketing/'))
+    assert.deepEqual(await file.buffer(), await loadAsset(assets[i].asset))
+  }
+})
 
 test('report uploads allow aggregate photo sets larger than 300 MB', () => {
   const threeMegabytes = 3 * 1024 * 1024

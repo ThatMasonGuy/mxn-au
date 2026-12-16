@@ -2,6 +2,8 @@ import { onRequest } from 'firebase-functions/v2/https'
 import { defineSecret } from 'firebase-functions/params'
 import { firebaseAdmin, db } from '../config/firebase.mjs'
 import { requireEverhomesAdmin } from './requireEverhomesAdmin.mjs'
+import { reportStatus } from './reportGeneration.mjs'
+import { submissionProgress } from './reportTasks.mjs'
 import {
   normaliseProviderStatus,
   sanitiseActivityActor,
@@ -269,7 +271,15 @@ export const getReportActivity = onRequest(
       report: {
         id: docId,
         collection,
-        status: data.status ?? 'unknown',
+        status: reportStatus(data) ?? 'unknown',
+        ...submissionProgress(data),
+        completedAt: timestampToIso(data.completedAt),
+        error: reportStatus(data) === 'failed' ? data.error ?? null : null,
+        generationDeadlineWarning: data.generationDeadlineWarning ?? null,
+        emailFailures: data.emailFailures ?? [],
+        emailDeliveryUnconfirmed: data.emailDeliveryUnconfirmed === true,
+        hasRecoverySnapshot: data.hasRecoverySnapshot === true,
+        regenerationError: data.regenerationError ?? null,
         regenerationPhase: data.regenerationPhase ?? null,
         regenerationProgress: data.regenerationProgress ?? null,
         propertyAddress: data.propertyAddress ?? '',

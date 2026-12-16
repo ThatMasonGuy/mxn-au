@@ -11,6 +11,7 @@ const PROVIDER_STATUSES = new Set([
   'scheduled',
   'sent',
   'suppressed',
+  'unknown',
 ])
 
 export function sanitiseActivityActor(actor = {}, fallbackKind = 'system') {

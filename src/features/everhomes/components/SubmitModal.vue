@@ -53,7 +53,7 @@
             role="dialog"
             aria-modal="true"
             aria-labelledby="report-submit-title"
-            :aria-busy="state.loading"
+            :aria-busy="state.loading && !state.canFlush"
             tabindex="-1"
             @keydown="handleDialogKeydown"
             class="relative z-10 w-full sm:w-[500px] bg-slate-900 border border-slate-700 sm:rounded-2xl rounded-t-2xl shadow-2xl max-h-[90dvh] overflow-y-auto"
@@ -65,23 +65,31 @@
               v-if="state.loading"
               role="status"
               aria-live="polite"
-              class="flex flex-col items-center gap-5 px-6 py-12 text-center"
+              class="flex flex-col items-center gap-5 px-6 py-8 text-center"
             >
               <div class="w-16 h-16 rounded-2xl bg-teal-500/15 border border-teal-500/30 flex items-center justify-center">
-                <div class="w-8 h-8 rounded-full border-4 border-teal-500/30 border-t-teal-500 animate-spin motion-reduce:animate-none" />
+                <CheckCircle v-if="reportState.pendingGeneration" aria-hidden="true" class="h-8 w-8 text-teal-300" />
+                <div v-else class="w-8 h-8 rounded-full border-4 border-teal-500/30 border-t-teal-500 animate-spin motion-reduce:animate-none" />
               </div>
-              <div>
+              <div class="w-full">
                 <h3 class="text-white font-black text-lg">{{ state.statusMessage }}</h3>
-                <p class="text-slate-300 text-sm mt-1">Please keep this page open while we save and generate your report.</p>
+                <ReportGenerationProgress v-if="reportState.pendingGeneration" :progress="reportState.pendingGeneration" :automatic="!state.statusUnavailable" class="mt-2" />
+                <p v-else class="text-slate-300 text-sm mt-1">Keep this page open until we confirm your submission.</p>
+                <p v-if="state.canFlush" class="mt-3 text-xs leading-5 text-slate-400">This window checks automatically. Select Check report status to return here.</p>
               </div>
-              <button
-                v-if="state.canFlush"
-                @click="flushAndCheck"
-                :disabled="state.checkingStatus"
-                class="flex items-center gap-2 px-5 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm transition-colors"
-              >
-                <RefreshCw class="w-4 h-4" :class="state.checkingStatus ? 'animate-spin motion-reduce:animate-none' : ''" />{{ state.checkingStatus ? 'Checking status…' : 'Check status' }}
-              </button>
+              <div v-if="state.canFlush" class="flex flex-wrap items-center justify-center gap-3">
+                <button
+                  @click="flushAndCheck"
+                  :aria-disabled="state.checkingStatus"
+                  class="flex min-h-11 items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-800 hover:bg-slate-700 border border-slate-600 text-white font-bold text-sm transition-colors aria-disabled:cursor-wait"
+                >
+                  <RefreshCw class="w-4 h-4" :class="state.checkingStatus ? 'animate-spin motion-reduce:animate-none' : ''" />{{ state.checkingStatus ? 'Checking status…' : 'Check status' }}
+                </button>
+                <button
+                  @click="close"
+                  class="min-h-11 rounded-xl border border-slate-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-slate-800"
+                >Close</button>
+              </div>
             </div>
 
             <!-- ══ Done ════════════════════════════════════════════════════ -->
@@ -92,9 +100,9 @@
               <div class="w-16 h-16 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 flex items-center justify-center">
                 <CheckCircle class="w-8 h-8 text-emerald-400" />
               </div>
-              <div>
+              <div class="max-w-full">
                 <h3 class="text-white font-black text-lg">{{ schema.title }} Submitted</h3>
-                <p class="text-slate-400 text-sm mt-1">
+                <p class="text-slate-400 text-sm mt-1 [overflow-wrap:anywhere]">
                   {{ state.deliveryMessage }}
                 </p>
               </div>
@@ -124,8 +132,8 @@
                 <div class="flex items-start gap-3 p-4 bg-rose-500/10 border border-rose-500/25 rounded-xl mb-4">
                   <XCircle class="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
                   <div class="flex-1 min-w-0">
-                    <p class="text-white font-bold text-sm">{{ state.generationUnconfirmed ? 'Submission status not confirmed' : 'Submission Failed' }}</p>
-                    <p class="text-rose-300 text-xs mt-0.5 leading-relaxed">{{ state.error }}</p>
+                    <p class="text-white font-bold text-sm">Submission failed</p>
+                    <p class="text-rose-300 text-xs mt-0.5 leading-relaxed [overflow-wrap:anywhere]">{{ state.error }}</p>
                   </div>
                   <button
                     @click="state.error = null"
@@ -155,11 +163,6 @@
               </div>
 
               <ReportValidationSummary :readiness="reportState.submissionReadiness" @go-to="emit('go-to', $event)" class="mx-5 mt-4" />
-              <div v-if="state.generationUnconfirmed" class="mx-5 mt-4 rounded-xl border border-amber-400/40 bg-amber-500/10 p-4 text-xs leading-5 text-amber-100">
-                <p>Submission is awaiting confirmation. Check its status before trying to submit again.</p>
-                <p v-if="state.statusCheckError" role="alert" class="mt-2">{{ state.statusCheckError }}</p>
-                <button type="button" @click="flushAndCheck" :disabled="state.checkingStatus" class="mt-2 rounded-lg border border-amber-300/50 px-3 py-2.5 font-bold disabled:opacity-50">{{ state.checkingStatus ? 'Checking status…' : 'Check report status' }}</button>
-              </div>
 
               <!-- Stats grid -->
               <div class="grid grid-cols-4 gap-2 px-5 pt-4">
@@ -288,6 +291,8 @@ import {
 } from '@lucide/vue'
 import SignaturePad from 'signature_pad'
 import { getReportDraft } from '@/features/everhomes/utils/reportDraftApi'
+import { acceptedReportProgress, reportDeliveryMessage, submissionStatus } from '@/features/everhomes/utils/reportSubmission'
+import ReportGenerationProgress from './ReportGenerationProgress.vue'
 import ReportValidationSummary from './ReportValidationSummary.vue'
 import { isolateModalBackground } from '@/features/daily/utils/modalIsolation'
 
@@ -337,8 +342,9 @@ const state = reactive({
   canFlush:      false,
   deliveryMessage: 'Report generated successfully.',
   checkingStatus: false,
-  generationUnconfirmed: false,
-  statusCheckError: '',
+  statusUnavailable: false,
+  generationUnconfirmed: computed(() => Boolean(props.reportState.pendingSubmissionId)
+    && props.reportState.pendingSubmissionId === props.reportState.setup.reportId),
 })
 
 // ─── Signature pad ────────────────────────────────────────────────────────────
@@ -354,7 +360,10 @@ const signatureState = reactive({
 // We init on open (when not in loading/done state) and NEVER destroy it on
 // error — the form stays mounted so the pad ref is preserved across retries.
 watch(() => props.open, async (isOpen) => {
-  if (isOpen && !state.loading && !state.done) {
+  if (isOpen) {
+    if (state.generationUnconfirmed) {
+      void resumeStatusChecks()
+    } else if (state.loading) resetState()
     previousFocus = document.activeElement
     previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
@@ -362,23 +371,26 @@ watch(() => props.open, async (isOpen) => {
     if (!props.open) return
     restoreBackground = isolateModalBackground(document.body, dialogRef.value)
     dialogRef.value?.focus({ preventScroll: true })
-    initSigPad()
+    if (!state.loading && !state.done) initSigPad()
   }
   if (!isOpen) {
     releaseDialog()
     destroySigPad()
-    if (state.generationUnconfirmed) {
-      pollGeneration += 1
-      clearTimeouts()
-    } else {
-      resetState()
-    }
+    stopStatusChecks()
+    if (!state.generationUnconfirmed) resetState()
   }
+})
+
+// An autosave can encounter a report submitted in a different tab while
+// the review form is already open.
+watch(() => state.generationUnconfirmed, (pending) => {
+  if (pending && props.open && !state.loading && !state.done) void resumeStatusChecks()
 })
 
 watch(() => [state.loading, state.done], async () => {
   await nextTick()
   if (props.open) dialogRef.value?.focus({ preventScroll: true })
+  if (props.open && !state.loading && !state.done) initSigPad()
 })
 
 function initSigPad() {
@@ -406,7 +418,7 @@ function resizeCanvas(canvas) {
   const rect  = canvas.getBoundingClientRect()
   canvas.width  = rect.width  * ratio
   canvas.height = rect.height * ratio
-  canvas.getContext('2d').scale(ratio, ratio)
+  canvas.getContext('2d', { willReadFrequently: true }).scale(ratio, ratio)
 }
 
 function clearSignature() {
@@ -453,20 +465,28 @@ function cropSignatureData(pad) {
 }
 
 // ─── Submission timeout ───────────────────────────────────────────────────────
-let submitTimeoutId = null
-let pollGeneration = 0
+let disposed = false
+let statusTimer = null
+let statusController = null
 
-function startTimeout() {
-  clearTimeout(submitTimeoutId)
-  submitTimeoutId = setTimeout(() => {
-    state.canFlush      = true
-    state.statusMessage = 'This is taking longer than expected.'
-  }, SUBMIT_TIMEOUT_MS)
+function resumeStatusChecks() {
+  state.loading = true
+  state.statusMessage = 'Checking report status…'
+  return checkDraftStatus()
 }
 
-function clearTimeouts() {
-  clearTimeout(submitTimeoutId)
-  submitTimeoutId = null
+function stopStatusChecks() {
+  clearTimeout(statusTimer)
+  statusController?.abort()
+  statusController = null
+  state.checkingStatus = false
+}
+
+function scheduleStatusCheck() {
+  clearTimeout(statusTimer)
+  if (props.open && state.generationUnconfirmed && !disposed) {
+    statusTimer = setTimeout(checkDraftStatus, document.hidden ? 60_000 : 15_000)
+  }
 }
 
 function draftSession() {
@@ -478,73 +498,68 @@ function draftSession() {
 }
 
 function applyDraftStatus(result) {
-  if (state.done) return 'complete'
-  if (result.status === 'complete') {
-    state.generationUnconfirmed = false
-    clearTimeouts()
+  if (state.done) return
+  const status = submissionStatus(result)
+  state.statusUnavailable = status === 'unconfirmed'
+  if (status !== 'unconfirmed') props.reportState.pendingGeneration = acceptedReportProgress(result)
+  if (status === 'complete') {
+    props.reportState.pendingSubmissionId = null
     state.loading = false
     state.done = true
     state.pdfUrl = result.pdfUrl ?? null
-    const sent = result.emailsSent ?? result.emailDelivery?.sent ?? []
-    const failed = result.emailFailures ?? result.emailDelivery?.failed ?? []
-    state.deliveryMessage = failed.length
-      ? `Report generated. Email delivered to ${sent.join(', ') || 'no recipients'}; delivery failed for ${failed.map((entry) => entry.email ?? entry).join(', ')}.`
-      : `Report emailed to ${sent.join(', ') || 'the configured recipients'}.`
+    state.deliveryMessage = reportDeliveryMessage(result)
     emit('submitted')
-    return 'complete'
-  }
-  if (result.status === 'failed') {
-    state.generationUnconfirmed = false
-    clearTimeouts()
+  } else if (status === 'failed' || status === 'draft') {
+    props.reportState.pendingSubmissionId = null
     state.loading = false
-    state.error = result.error ?? 'Report generation failed. Your saved draft remains available to repair and resubmit.'
-    return 'failed'
+    state.error = status === 'draft'
+      ? 'Your report is still a draft. Review it before submitting again.'
+      : result.error ?? 'Report generation failed. Contact an Everhomes administrator for help.'
+  } else if (status === 'processing') {
+    state.statusMessage = props.reportState.pendingGeneration ? 'Report received' : 'Your report is still being generated.'
+  } else {
+    state.statusMessage = 'We couldn’t confirm the report status yet.'
   }
-  if (result.status === 'processing') {
-    state.generationUnconfirmed = true
-    state.loading = true
-    state.statusMessage = 'Report is still being generated. Please wait…'
-    startTimeout()
-    return 'processing'
-  }
-  return result.status ?? 'draft'
 }
 
 async function checkDraftStatus() {
-  if (statusRequest) return statusRequest
+  if (disposed || statusController || !props.open || !state.generationUnconfirmed) return
+  clearTimeout(statusTimer)
+  const session = draftSession()
+  const controller = new AbortController()
+  statusController = controller
   state.checkingStatus = true
-  state.statusCheckError = ''
-  state.statusMessage = 'Checking report status…'
-  state.canFlush = false
-  statusRequest = (async () => { try {
-    const result = await getReportDraft({ ...draftSession(), includeDraft: false })
-    const status = applyDraftStatus(result)
-    if (status === 'draft') {
-      state.generationUnconfirmed = false
-      state.loading = false
-      state.error = 'The report has not started generating. Your draft is saved; please submit it again.'
+  state.canFlush = true
+  try {
+    const result = await getReportDraft({ ...session, includeDraft: false }, { signal: controller.signal })
+    if (controller.signal.aborted || !props.open || session.draftId !== props.reportState.pendingSubmissionId) return
+    applyDraftStatus(result)
+  } catch {
+    if (!controller.signal.aborted) {
+      state.statusUnavailable = true
+      state.statusMessage = 'We couldn’t confirm the report status. Check your connection.'
     }
-    return status
-  } catch (error) {
-    state.statusMessage = 'Unable to check report status. Please check your internet connection.'
-    state.statusCheckError = state.statusMessage
-    state.canFlush = true
-    return null
-  } finally { state.checkingStatus = false; statusRequest = null } })()
-  return statusRequest
+  } finally {
+    if (statusController === controller) {
+      statusController = null
+      state.checkingStatus = false
+      scheduleStatusCheck()
+    }
+  }
 }
-
-let statusRequest = null
 
 async function uploadStaffSignature(payload) {
   const signatureData = payload.signatures?.staff?.signature
   if (!signatureData) return
 
-  const { uploadBytesResumable, getDownloadURL, ref: storageRef } = await import('firebase/storage')
+  const { uploadBytesResumable, ref: storageRef } = await import('firebase/storage')
   const { storage } = await import('@/firebase')
   const signatureBlob = await (await fetch(signatureData)).blob()
-  const signatureFile = new File([signatureBlob], 'staff_signature.png', { type: 'image/png' })
-  const signaturePath = `${props.schema.reportType}s/${payload.inspectionId}/signatures/staff_signature.png`
+  // Two tabs can finish uploading before either submission claims the draft.
+  // The winning payload must always refer to the signature its author drew.
+  const signatureName = `staff_signature_${crypto.randomUUID()}.png`
+  const signatureFile = new File([signatureBlob], signatureName, { type: 'image/png' })
+  const signaturePath = `${props.schema.reportType}s/${payload.inspectionId}/signatures/${signatureName}`
   const signatureRef = storageRef(storage, signaturePath)
   const uploadTask = uploadBytesResumable(signatureRef, signatureFile, {
     contentType: 'image/png',
@@ -563,10 +578,9 @@ async function uploadStaffSignature(payload) {
       resolve()
     })
   })
-  payload.signatures.staff.signatureUrl = await Promise.race([
-    getDownloadURL(signatureRef),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('Retrieving the saved signature timed out.')), 20_000)),
-  ])
+  // The server verifies the stored object. Keep the image and its download
+  // token out of the submission request.
+  delete payload.signatures.staff.signature
   payload.signatures.staff.signatureStoragePath = signaturePath
 }
 
@@ -590,70 +604,70 @@ async function submitViaDraftService() {
   try {
     await props.reportState.flushDraftSync()
   } catch (error) {
+    if (disposed) return
+    if (error.status === 409 && props.reportState.setup.reportId) {
+      props.reportState.pendingSubmissionId = props.reportState.setup.reportId
+      return resumeStatusChecks()
+    }
     state.loading = false
     state.error = `The final draft backup failed: ${error.message ?? 'unknown error'}. Nothing has been submitted.`
     return
   }
 
+  if (disposed) return
   const payload = props.reportState.buildSubmitPayload(cropSignatureData(staffSigPad))
   try {
     state.statusMessage = 'Uploading signature…'
     await uploadStaffSignature(payload)
   } catch (error) {
+    if (disposed || payload.inspectionId !== props.reportState.setup.reportId) return
+    // A second tab can also claim the draft between the backup and signature.
+    if (error.code === 'storage/unauthorized') {
+      props.reportState.pendingSubmissionId = payload.inspectionId
+      return resumeStatusChecks()
+    }
     state.loading = false
     state.error = `The signature could not be uploaded: ${error.message ?? 'unknown error'}. Your report remains saved and can be retried.`
     return
   }
 
+  if (disposed || payload.inspectionId !== props.reportState.setup.reportId) return
   state.statusMessage = 'Generating report…'
-  state.generationUnconfirmed = true
-  startTimeout()
+  props.reportState.pendingGeneration = null
+  props.reportState.pendingSubmissionId = payload.inspectionId
+  const controller = new AbortController()
+  const requestTimeout = setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS)
   try {
-    const controller = new AbortController()
-    const requestTimeout = setTimeout(() => controller.abort(), SUBMIT_TIMEOUT_MS)
     const response = await fetch(`${FUNCTIONS_URL}/generateInspectionReport`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       signal: controller.signal,
       body: JSON.stringify(payload),
     })
-    clearTimeout(requestTimeout)
     const body = await response.json().catch(() => ({}))
+    if (disposed || payload.inspectionId !== props.reportState.pendingSubmissionId) return
     if (!response.ok) throw new Error(body.details ?? body.error ?? `HTTP ${response.status}`)
-    applyDraftStatus({
-      status: 'complete',
-      pdfUrl: body.pdfUrl,
-      emailsSent: body.emailsSent,
-      emailFailures: body.emailFailures,
-      emailDelivery: body.emailDelivery,
-    })
+    if (response.status === 202 && body.submissionAccepted === true && submissionStatus(body) === 'processing') {
+      applyDraftStatus(body)
+      state.canFlush = true
+      scheduleStatusCheck()
+      return
+    }
+    if (response.status === 202 || body.processing || body.success !== true) {
+      return resumeStatusChecks()
+    }
+    applyDraftStatus({ ...body, status: 'complete' })
   } catch (error) {
+    if (disposed || payload.inspectionId !== props.reportState.pendingSubmissionId) return
     // A timeout is ambiguous: use the same capability-scoped draft to learn
     // whether the server is still working rather than replacing its identity.
     state.statusMessage = error.name === 'AbortError'
       ? 'The request is taking a while. Checking whether the report is still generating…'
       : 'Checking whether the report reached the server…'
-    const status = await pollDraftStatus()
-    if (!status) state.canFlush = true
+    await checkDraftStatus()
+  } finally {
+    clearTimeout(requestTimeout)
   }
-}
-
-async function pollDraftStatus() {
-  const currentPoll = ++pollGeneration
-  const deadline = Date.now() + 5 * 60_000
-  while (props.open && currentPoll === pollGeneration && Date.now() < deadline) {
-    const status = await checkDraftStatus()
-    if (['complete', 'failed', 'draft'].includes(status)) return status
-    const remaining = deadline - Date.now()
-    if (remaining > 0) {
-      await new Promise((resolve) => setTimeout(resolve, Math.min(5_000, remaining)))
-    }
-  }
-  if (!props.open || currentPoll !== pollGeneration) return null
-  state.loading = false
-  state.error = 'Report generation is still not confirmed after five minutes. Your draft remains saved; use Check Status or contact admin before submitting again.'
-  state.canFlush = true
-  return null
 }
 
 // ─── Submit ───────────────────────────────────────────────────────────────────
@@ -668,21 +682,19 @@ async function flushAndCheck() {
 
 // ─── Close ────────────────────────────────────────────────────────────────────
 function close() {
-  if (state.loading) return
+  if (state.loading && !state.canFlush) return
   emit('close')
 }
 
 function resetState() {
-  pollGeneration += 1
   state.loading       = false
   state.done          = false
   state.error         = null
   state.statusMessage = 'Generating report…'
   state.pdfUrl        = null
   state.canFlush      = false
+  state.statusUnavailable = false
   state.deliveryMessage = 'Report generated successfully.'
-  state.generationUnconfirmed = false
-  state.statusCheckError = ''
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -701,8 +713,8 @@ function flaggedStyle(status) {
 
 // ─── Cleanup ──────────────────────────────────────────────────────────────────
 onUnmounted(() => {
-  pollGeneration += 1
-  clearTimeouts()
+  disposed = true
+  stopStatusChecks()
   destroySigPad()
   releaseDialog()
 })

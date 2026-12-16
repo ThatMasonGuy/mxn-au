@@ -7,9 +7,22 @@ import { readFileSync } from "fs";
 import { dirname, join } from "path";
 import { fileURLToPath } from "url";
 import { randomUUID } from "node:crypto";
-import { Readable } from "node:stream";
-import { writeReportZip } from "./reportZip.mjs";
-import { downloadMarketingPhotos, runConcurrent } from "./reportAssetDownloads.mjs";
+import { onDocumentCreated } from "firebase-functions/v2/firestore";
+import { savePhotoBatch, loadPhotoBatches, publishPackage } from "./reportPackage.mjs";
+import {
+  assetsForReport, checkpoint, claimTask, enqueueTask, initialWork,
+  MAX_STEP_RETRIES, PHOTOS_PER_BATCH, retryWork, submissionProgress,
+  TASK_COLLECTION, TASK_TIMEOUT_SECONDS,
+} from "./reportTasks.mjs";
+import {
+  GENERATION_TIMEOUT_SECONDS,
+  canSubmitDraft,
+  finishPublishedGeneration,
+  isPublishedReport,
+  recoveryRef,
+  saveRecoverySnapshot,
+  updateActiveGeneration,
+} from "./reportGeneration.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -22,12 +35,24 @@ async function fetchAsset(url) {
   return fetch(url, { signal: AbortSignal.timeout(ASSET_FETCH_TIMEOUT_MS) });
 }
 
-function originalImageExtension(asset = {}) {
-  const extension = asset.storagePath?.split(".").pop()?.toLowerCase();
-  if (extension === "jpeg") return "jpg";
-  return ["jpg", "png", "webp", "heic", "heif", "avif"].includes(extension)
-    ? extension
-    : "jpg";
+function reportLogger(reportType, inspectionId, generationId) {
+  const requestStartedAt = Date.now();
+  return (stage, details = {}) => {
+    const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
+    console.log(JSON.stringify({
+      scope: "everhomes-report",
+      stage,
+      reportType,
+      inspectionId,
+      generationId,
+      elapsedMs: Date.now() - requestStartedAt,
+      rssBytes: rss,
+      heapUsedBytes: heapUsed,
+      externalBytes: external,
+      arrayBufferBytes: arrayBuffers,
+      ...details,
+    }));
+  };
 }
 
 function isValidIsoDate(value) {
@@ -54,7 +79,7 @@ const STATUS_META = {
 // Zero changes needed here.
 import { getSchema } from "./checklistSchemas/index.mjs";
 import { normaliseEmailDeliveries } from "./emailDelivery.mjs";
-import { buildReportArtifactPaths, safeArchiveKey } from "./reportArtifacts.mjs";
+import { buildReportArtifactPaths } from "./reportArtifacts.mjs";
 import {
   emailActivityRecord,
   sanitiseActivityActor,
@@ -79,13 +104,11 @@ const SUBTYPE_TITLES = {
 export const generateInspectionReport = onRequest(
   {
     region: "australia-southeast1",
-    timeoutSeconds: 300,
-    memory: "4GiB",
-    cpu: 2,
-    concurrency: 1,
-    maxInstances: 3,
     cors: true,
-    secrets: [RESEND_API_KEY],
+    timeoutSeconds: GENERATION_TIMEOUT_SECONDS,
+    memory: "512MiB",
+    concurrency: 4,
+    maxInstances: 3,
   },
   async (req, res) => {
     res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
@@ -224,27 +247,7 @@ export const generateInspectionReport = onRequest(
       });
     }
     const generationId = randomUUID();
-    const requestStartedAt = Date.now();
-    const logStage = (stage, details = {}) => {
-      const { rss, heapUsed, external, arrayBuffers } = process.memoryUsage();
-      console.log(JSON.stringify({
-        scope: "everhomes-report",
-        stage,
-        reportType,
-        inspectionId,
-        generationId,
-        elapsedMs: Date.now() - requestStartedAt,
-        rssBytes: rss,
-        heapUsedBytes: heapUsed,
-        externalBytes: external,
-        arrayBufferBytes: arrayBuffers,
-        ...details,
-      }));
-    };
-
-    // Resolve the document title: use reportSubtype for inspections, or fall back to schema default
-    const docTitle =
-      (reportSubtype && SUBTYPE_TITLES[reportSubtype]) || schema.docTitle;
+    const logStage = reportLogger(reportType, inspectionId, generationId);
 
     const docRef = db.collection(schema.collection).doc(inspectionId);
     logStage("request.validated", {
@@ -279,7 +282,7 @@ export const generateInspectionReport = onRequest(
       && !draftAccessKey
       && draftData.status === "pending";
 
-    if (!isDraftSession && !isServerRegeneration && !isLegacyPendingSubmission) {
+    if (regenerationAccessKey ? !isServerRegeneration : !isDraftSession && !isLegacyPendingSubmission) {
       return res.status(403).json({ error: "This device does not have permission to submit that draft." });
     }
     if (regenerationRecipients !== undefined && !isServerRegeneration) {
@@ -287,9 +290,7 @@ export const generateInspectionReport = onRequest(
     }
     const claimableStatus = isServerRegeneration
       ? draftData.status === "regenerating"
-      : isLegacyPendingSubmission
-        ? draftData.status === "pending"
-        : ["draft", "failed", "pending"].includes(draftData.status);
+      : canSubmitDraft(draftData);
     if (!claimableStatus) {
       return res.status(409).json({ error: "This report has already been submitted." });
     }
@@ -318,31 +319,28 @@ export const generateInspectionReport = onRequest(
       return res.status(413).json({ error: "Report checklist data is too large to retain safely." });
     }
 
-    // ── Deadline guard ────────────────────────────────────────────────
-    // Do not make the report retryable while this invocation may still be
-    // running: that would allow two generations to race and publish over one
-    // another. The scheduled sweeper recovers the processing state after the
-    // platform has definitely terminated an over-time invocation.
-    let _deadlineTimer = null;
-    const _armDeadline = () => {
-      _deadlineTimer = setTimeout(async () => {
-        console.error(`generateInspectionReport deadline reached for ${inspectionId}`);
-        await docRef
-          .update({
-            generationDeadlineWarning: "The generator reached its internal deadline and is awaiting automatic recovery.",
-            generationDeadlineReachedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-          })
-          .catch(() => {});
-      }, 270_000);
+    // Staff may leave only once their uploaded signature is in this report
+    // and the signed payload and its first task have committed together.
+    if (!isLegacyPendingSubmission && !isServerRegeneration) {
+      const path = storedPayload.signatures?.staff?.signatureStoragePath;
+      const prefix = docRef.path + "/signatures/";
+      if (typeof path !== "string" || !path.startsWith(prefix) || !/^[^/]+$/.test(path.slice(prefix.length))) {
+        return res.status(400).json({ error: "Upload a staff signature before submitting the report." });
+      }
+      try {
+        const [exists] = await firebaseAdmin.storage().bucket().file(path).exists();
+        if (!exists) return res.status(400).json({ error: "The staff signature has not finished uploading." });
+      } catch {
+        return res.status(503).json({ error: "Could not confirm the signature upload. Check your connection and try again." });
+      }
+      delete storedPayload.signatures.staff.signatureUrl;
+    }
+    const work = {
+      ...initialWork(storedPayload), activityActor, isServerRegeneration, isLegacyPendingSubmission,
     };
-
-    let claimed = false;
-    let published = false;
     const submissionActivityRef = docRef.collection("activity").doc();
     try {
-      _armDeadline();
-      // ── 1. Mark processing ────────────────────────────────────────
-      await db.runTransaction(async (transaction) => {
+      const queued = await db.runTransaction(async (transaction) => {
         const currentSnapshot = await transaction.get(docRef);
         if (!currentSnapshot.exists) {
           const error = new Error("Report draft no longer exists.");
@@ -357,26 +355,43 @@ export const generateInspectionReport = onRequest(
         const currentLegacyPending = !current.draftAccessKey
           && !draftAccessKey
           && current.status === "pending";
-        if (!currentDraftSession && !currentRegeneration && !currentLegacyPending) {
+        if (isServerRegeneration ? !currentRegeneration : !currentDraftSession && !currentLegacyPending) {
           const error = new Error("This device does not have permission to submit that draft.");
           error.status = 403;
           throw error;
         }
-        const currentClaimableStatus = currentRegeneration
-          ? current.status === "regenerating"
-          : currentLegacyPending
-            ? current.status === "pending"
-            : ["draft", "failed", "pending"].includes(current.status);
+        const currentClaimableStatus = isServerRegeneration
+          ? current.status === "regenerating" && !current.activeGenerationId
+          : canSubmitDraft(current);
         if (!currentClaimableStatus) {
           const error = new Error("This report has already been submitted.");
           error.status = 409;
           throw error;
         }
+        const hasRecoverySnapshot = saveRecoverySnapshot(transaction, docRef, current);
+        const remove = firebaseAdmin.firestore.FieldValue.delete();
+        const generationWork = enqueueTask(transaction, docRef, generationId, work,
+          firebaseAdmin.firestore.FieldValue.serverTimestamp());
+        // A regeneration uses temporary paths. Preserve the published payload
+        // and keep those paths in a separate, private document until finished.
+        if (isServerRegeneration) {
+          transaction.set(docRef.collection("generationJobs").doc(generationId), {
+            payload: storedPayload, recipients: regenerationRecipients ?? null,
+          });
+        }
         transaction.update(docRef, {
           status: "processing",
+          activeGenerationId: generationId,
+          generationWork,
+          hasRecoverySnapshot,
+          generationDeliveryStartedAt: remove,
+          error: remove,
+          failedAt: remove,
+          generationDeadlineWarning: remove,
+          generationDeadlineReachedAt: remove,
           startedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
           submittedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-          submissionPayload: storedPayload,
+          ...(!isServerRegeneration ? { submissionPayload: storedPayload } : {}),
           draftSnapshot: firebaseAdmin.firestore.FieldValue.delete(),
           draftBytes: firebaseAdmin.firestore.FieldValue.delete(),
           regenerationAccessKey: firebaseAdmin.firestore.FieldValue.delete(),
@@ -386,386 +401,321 @@ export const generateInspectionReport = onRequest(
             kind: "lifecycle",
             type: "report.submitted",
             label: "Report submitted",
+            generationId,
             actor: activityActor,
             createdAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
           });
         }
+        return generationWork;
       });
-      claimed = true;
-      logStage("generation.claimed");
-
-      // ── 2. Download all assets in parallel ───────────────────────
-      // Runs up to CONCURRENCY fetches at a time to avoid hammering Storage.
-      // zipAssets — references to raw originals for the streamed download ZIP
-      // photoAssets — small compressed buffers retained for the PDF only
-      // Limit simultaneous image processing so decoded images stay bounded.
-      const CONCURRENCY = 6;
-      const { default: sharp } = await import("sharp");
-      const bucket = firebaseAdmin.storage().bucket();
-      const storagePrefix = `${schema.collection}/${inspectionId}/`;
-
-      async function loadReportAsset(asset, storagePathKey = "storagePath", urlKey = "url") {
-        const storagePath = asset?.[storagePathKey];
-        if (typeof storagePath === "string" && storagePath.startsWith(storagePrefix)) {
-          const [buffer] = await bucket.file(storagePath).download();
-          return buffer;
-        }
-
-        if (isLegacyPendingSubmission && asset?.[urlKey]) {
-          const parsedUrl = new URL(asset[urlKey]);
-          if (!["firebasestorage.googleapis.com", "storage.googleapis.com"].includes(parsedUrl.hostname)) {
-            throw new Error("Legacy report asset URL is not an approved Firebase Storage host.");
-          }
-          const response = await fetchAsset(asset[urlKey]);
-          if (!response.ok) throw new Error(`HTTP ${response.status}`);
-          return Buffer.from(await response.arrayBuffer());
-        }
-
-        throw new Error(`Report asset is missing a valid Storage path under ${storagePrefix}`);
+      logStage("generation.queued");
+      // Tabs opened before the queue rollout interpret *any* 2xx as a
+      // completed PDF. Their conflict handler already polls the draft. Only
+      // that client sends both the old fixed signature name and its token URL.
+      const needsLegacyPoll = !isServerRegeneration && isDraftSession
+        && signatures?.staff?.signatureUrl
+        && signatures.staff.signatureStoragePath === docRef.path + "/signatures/staff_signature.png";
+      if (needsLegacyPoll) {
+        return res.status(409).json({ processing: true, status: "processing",
+          error: "This report is already processing. Check the report status." });
       }
-      async function openReportAssetStream(asset, storagePathKey = "storagePath", urlKey = "url") {
-        const storagePath = asset?.[storagePathKey];
-        if (typeof storagePath === "string" && storagePath.startsWith(storagePrefix)) {
-          const source = bucket.file(storagePath).createReadStream();
-          // GCS retry streams already register several lifecycle listeners;
-          // Archiver and pipeline add more while consuming this one source.
-          // Each source is still opened and closed serially by writeReportZip.
-          source.setMaxListeners(Math.max(source.getMaxListeners(), 20));
-          return source;
-        }
+      return res.status(202).json({
+        processing: true,
+        status: "processing",
+        ...submissionProgress({ status: "processing", activeGenerationId: generationId, generationWork: queued }),
+      });
+    } catch (err) {
+      console.error("Could not queue report:", err.message);
+      return res.status(err.status ?? 503).json({
+        error: err.status ? err.message : "Could not confirm submission. Check the report status before retrying.",
+      });
+    }
+  },
+);
 
-        if (isLegacyPendingSubmission && asset?.[urlKey]) {
-          const parsedUrl = new URL(asset[urlKey]);
-          if (!["firebasestorage.googleapis.com", "storage.googleapis.com"].includes(parsedUrl.hostname)) {
-            throw new Error("Legacy report asset URL is not an approved Firebase Storage host.");
-          }
-          const response = await fetchAsset(asset[urlKey]);
-          if (!response.ok || !response.body) throw new Error(`HTTP ${response.status}`);
-          return Readable.fromWeb(response.body);
-        }
+export const generateEverhomesReportTask = onDocumentCreated({
+  document: TASK_COLLECTION + "/{taskId}",
+  region: "australia-southeast1",
+  memory: "4GiB",
+  cpu: 2,
+  concurrency: 1,
+  maxInstances: 3,
+  timeoutSeconds: TASK_TIMEOUT_SECONDS,
+  retry: true,
+  secrets: [RESEND_API_KEY],
+}, async event => {
+  await processReportTask(event.data.data(), event.params.taskId);
+});
 
-        throw new Error(`Report asset is missing a valid Storage path under ${storagePrefix}`);
+function transient(error) {
+  return [408, 429, 500, 502, 503, 504, 4, 8, 10, 14, "ECONNRESET", "ETIMEDOUT", "EAI_AGAIN"]
+    .includes(error?.code) || error?.name === "TimeoutError";
+}
+
+// Each invocation owns one bounded step. The event can be delivered more than
+// once, including after a replacement worker has taken over the same step.
+export async function processReportTask({ reportPath, generationId }, taskId) {
+  const docRef = db.doc(reportPath);
+  const fields = firebaseAdmin.firestore.FieldValue;
+  const draftData = await claimTask(docRef, generationId, taskId, fields.serverTimestamp());
+  if (!draftData) return { status: 409 };
+  const work = draftData.generationWork;
+  const { activityActor, isServerRegeneration, isLegacyPendingSubmission } = work;
+  const jobRef = docRef.collection("generationJobs").doc(generationId);
+  const inspectionId = docRef.id;
+  const bucket = firebaseAdmin.storage().bucket();
+  const storagePrefix = docRef.path + "/";
+  const workPrefix = storagePrefix + "generationWork/" + generationId + "/";
+  const root = workPrefix + taskId;
+  const artifactId = generationId + "/" + taskId;
+  const update = write => updateActiveGeneration(docRef, generationId, write, taskId);
+  const next = nextWork => update(tx => {
+    const generationWork = enqueueTask(tx, docRef, generationId, nextWork, fields.serverTimestamp());
+    tx.update(docRef, { generationWork });
+  });
+  const clean = prefix => bucket.deleteFiles({ prefix })
+    .catch(error => console.warn("Report cleanup failed:", error.message));
+  let published = false;
+  let publicationUncertain = false;
+  try {
+    const job = isServerRegeneration ? (await jobRef.get()).data() : null;
+    const payload = isServerRegeneration ? job?.payload : draftData.submissionPayload;
+    const regenerationRecipients = job?.recipients;
+    const { reportType, reportSubtype, rooms, signatures, inspectionDate,
+      inspectorEmail, inspectorName, propertyAddress } = payload;
+    const schema = getSchema(reportType);
+    const docTitle = (reportSubtype && SUBTYPE_TITLES[reportSubtype]) || schema.docTitle;
+    const logStage = reportLogger(reportType, inspectionId, generationId);
+
+    async function loadReportAsset(asset, storagePathKey = "storagePath", urlKey = "url") {
+      const storagePath = asset?.[storagePathKey];
+      if (typeof storagePath === "string" && storagePath.startsWith(storagePrefix)) {
+        const [buffer] = await bucket.file(storagePath).download();
+        return buffer;
       }
-      let downloadedImageBytes = 0;
-      const trackImageBytes = (buffer) => {
-        downloadedImageBytes += buffer.length;
-      };
 
-      // Build flat task list for all room photos
-      const photoTasks = rooms.flatMap((room) =>
-        (room.photos ?? []).map((photo, i) => async () => {
-          if (!photo?.url && !photo?.storagePath) return null;
-          try {
-            const raw = await loadReportAsset(photo);
-            trackImageBytes(raw);
-            const filename = `${safeArchiveKey(room.id, "room")}_${i + 1}.${originalImageExtension(photo)}`;
-            const { data: compressed, info } = await sharp(raw)
-              .rotate()
-              .resize(500, null, { withoutEnlargement: true })
-              .jpeg({ quality: 60 })
-              .toBuffer({ resolveWithObject: true });
-            return {
-              zip: {
-                filename,
-                roomLabel: room.label,
-                roomId: room.id,
-                storagePath: photo.storagePath ?? null,
-                url: photo.url ?? null,
-              },
-              pdf: { buffer: compressed, width: info.width, height: info.height, filename, caption: photo.caption ?? "", roomLabel: room.label, roomId: room.id, storagePath: photo.storagePath ?? null },
-            };
-          } catch (err) {
-            console.warn(`Photo fetch failed for room ${room.id}, photo ${i}:`, err.message);
-            return null;
-          }
-        }),
+      if (isLegacyPendingSubmission && asset?.[urlKey]) {
+        const parsedUrl = new URL(asset[urlKey]);
+        if (!["firebasestorage.googleapis.com", "storage.googleapis.com"].includes(parsedUrl.hostname)) {
+          throw new Error("Legacy report asset URL is not an approved Firebase Storage host.");
+        }
+        const response = await fetchAsset(asset[urlKey]);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        return Buffer.from(await response.arrayBuffer());
+      }
+
+      throw new Error(`Report asset is missing a valid Storage path under ${storagePrefix}`);
+    }
+    const assets = assetsForReport(payload);
+    if (work.completed < assets.length) {
+      const batch = assets.slice(work.completed, work.completed + PHOTOS_PER_BATCH);
+      await savePhotoBatch({ bucket, root, batch, loadAsset: loadReportAsset, date: inspectionDate });
+      const advanced = await next(checkpoint(work, batch));
+      if (!advanced) await clean(root);
+      logStage("generation.batch", { completed: work.completed + batch.length, total: assets.length });
+      return { status: advanced ? 202 : 409 };
+    }
+
+    const roots = work.parts.map(id => workPrefix + id);
+    const { photoAssets, headers } = await loadPhotoBatches(bucket, roots, assets);
+    // The final task needs only previews and signatures to build the PDF.
+    const tenantList = Array.isArray(signatures?.tenants) ? signatures.tenants : [];
+    const signatureIsExpected = (signature, requireNamedSignature = false) => Boolean(
+      signature
+      && (
+        signature.signatureUrl
+        || signature.signatureStoragePath
+        || signature.signature
+        || (requireNamedSignature && (signature.name || signature.date))
+      )
+    );
+    async function downloadSignature(signature, label) {
+      if (!signature?.signatureUrl && !signature?.signatureStoragePath) {
+        if (signatureIsExpected(signature, label === "staff")) {
+          console.warn(`Signature URL is missing for ${label}`);
+        }
+        return null;
+      }
+      try {
+        return await loadReportAsset(signature, "signatureStoragePath", "signatureUrl");
+      } catch (error) {
+        if (transient(error)) throw error;
+        console.warn(`Signature fetch failed for ${label}:`, error.message);
+        return null;
+      }
+    }
+    const [staffSigRaw, ...tenantSigRaws] = await Promise.all([
+      downloadSignature(signatures?.staff, "staff"),
+      ...tenantList.map((tenant, index) => downloadSignature(tenant, `tenant ${index + 1}`)),
+    ]);
+    const missingSignatures = [];
+    if (signatureIsExpected(signatures?.staff, true) && !staffSigRaw) {
+      missingSignatures.push("staff signature");
+    }
+    tenantList.forEach((tenant, index) => {
+      if (signatureIsExpected(tenant) && !tenantSigRaws[index]) {
+        missingSignatures.push(`tenant signature ${index + 1}`);
+      }
+    });
+    if (missingSignatures.length) {
+      throw new Error(
+        `Could not retrieve ${missingSignatures.join(", ")}. The existing report was not replaced.`,
       );
+    }
 
-      const photoResults = await runConcurrent(photoTasks, CONCURRENCY);
-      const zipAssets = photoResults.filter(Boolean).map((r) => r.zip);
-      const photoAssets = photoResults.filter(Boolean).map((r) => r.pdf);
-      if (photoAssets.length !== photoTasks.length) {
-        throw new Error(
-          `Could not retrieve ${photoTasks.length - photoAssets.length} of ${photoTasks.length} report photos. The existing report was not replaced.`,
-        );
-      }
+    const sigAssets = {
+      staff: staffSigRaw ? {
+        buffer: staffSigRaw,
+        name: signatures.staff.name ?? inspectorName ?? "",
+        date: signatures.staff.date ?? inspectionDate ?? "",
+      } : null,
+      tenants: tenantSigRaws.map((buf, ti) =>
+        buf ? { buffer: buf, name: tenantList[ti]?.name ?? "", date: tenantList[ti]?.date ?? "" } : null
+      ),
+    };
 
-      // ── 2b. Download signature images (parallel) ────────────────
-      const tenantList = Array.isArray(signatures?.tenants) ? signatures.tenants : [];
-      const signatureIsExpected = (signature, requireNamedSignature = false) => Boolean(
-        signature
-        && (
-          signature.signatureUrl
-          || signature.signatureStoragePath
-          || signature.signature
-          || (requireNamedSignature && (signature.name || signature.date))
-        )
-      );
-      async function downloadSignature(signature, label) {
-        if (!signature?.signatureUrl && !signature?.signatureStoragePath) {
-          if (signatureIsExpected(signature, label === "staff")) {
-            console.warn(`Signature URL is missing for ${label}`);
-          }
-          return null;
-        }
-        try {
-          return await loadReportAsset(signature, "signatureStoragePath", "signatureUrl");
-        } catch (error) {
-          console.warn(`Signature fetch failed for ${label}:`, error.message);
-          return null;
-        }
-      }
-      const [staffSigRaw, ...tenantSigRaws] = await Promise.all([
-        downloadSignature(signatures?.staff, "staff"),
-        ...tenantList.map((tenant, index) => downloadSignature(tenant, `tenant ${index + 1}`)),
-      ]);
-      const missingSignatures = [];
-      if (signatureIsExpected(signatures?.staff, true) && !staffSigRaw) {
-        missingSignatures.push("staff signature");
-      }
-      tenantList.forEach((tenant, index) => {
-        if (signatureIsExpected(tenant) && !tenantSigRaws[index]) {
-          missingSignatures.push(`tenant signature ${index + 1}`);
-        }
-      });
-      if (missingSignatures.length) {
-        throw new Error(
-          `Could not retrieve ${missingSignatures.join(", ")}. The existing report was not replaced.`,
-        );
-      }
+    const dateLabel = formatDate(inspectionDate);
+    const emailSubjectTitle = docTitle || schema.emailSubjectPrefix;
+    const subjectAddress = propertyAddress.replace(/[\r\n]+/g, " ").slice(0, 500);
+    const subject = `${emailSubjectTitle} — ${subjectAddress} — ${dateLabel}`;
+    const cleanAddr = (propertyAddress ?? "Property").replace(
+      /[^a-zA-Z0-9]/g,
+      "_",
+    );
+    const filePrefix = emailSubjectTitle.replace(/\s+/g, "_");
+    const pdfName = `${filePrefix}_${cleanAddr}_${inspectionDate}_Report.pdf`;
+    const zipName = `${inspectionDate}_${filePrefix}_${cleanAddr}_Report.zip`
+      .replace(/[^a-zA-Z0-9._-]/g, "_");
 
-      const sigAssets = {
-        staff: staffSigRaw ? {
-          buffer: staffSigRaw,
-          name: signatures.staff.name ?? inspectorName ?? "",
-          date: signatures.staff.date ?? inspectionDate ?? "",
-        } : null,
-        tenants: tenantSigRaws.map((buf, ti) =>
-          buf ? { buffer: buf, name: tenantList[ti]?.name ?? "", date: tenantList[ti]?.date ?? "" } : null
-        ),
-      };
+    const { pdfStoragePath, zipStoragePath } = buildReportArtifactPaths(
+      schema.collection, inspectionId, artifactId,
+    );
+    const pdfBuffer = await buildPDF({
+      propertyAddress, inspectionDate, inspectorName, rooms, photoAssets,
+      schema, docTitle, sigAssets, reportSubtype,
+    });
+    await bucket.file(pdfStoragePath).save(pdfBuffer, { metadata: { contentType: "application/pdf" } });
+    const zipBytes = await publishPackage({
+      bucket, roots, headers, date: inspectionDate, pdfName, pdfBuffer, zipName, path: zipStoragePath, root,
+    });
+    const [[pdfUrl], [photosDownloadUrl]] = await Promise.all([
+      bucket.file(pdfStoragePath).getSignedUrl({
+        action: "read", expires: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
+      }),
+      bucket.file(zipStoragePath).getSignedUrl({
+        action: "read", expires: Date.now() + 90 * 24 * 60 * 60 * 1000,
+      }),
+    ]);
+    logStage("artifacts.saved", { pdfBytes: pdfBuffer.length, zipBytes });
 
-      // ── 2c. Download marketing photos in parallel ────────────────
-      const marketingEntries = marketingPhotos && typeof marketingPhotos === "object"
-        ? Object.entries(marketingPhotos).flatMap(([slotKey, photos]) =>
-            Array.isArray(photos)
-              ? photos.map((mp, i) => ({ slotKey, mp, i }))
-              : [],
-          )
-        : [];
+    // Large PDFs use a signed download link to stay within email size limits.
+    const { Resend } = await import("resend");
+    const resend = new Resend(RESEND_API_KEY.value());
+    // Encode once. Serialising a Buffer to a JSON array for every recipient
+    // can exhaust the worker's memory on a photo-heavy report.
+    const attachments = pdfBuffer.length <= 25 * 1024 * 1024 ? [
+      { filename: pdfName, content: pdfBuffer.toString("base64"), contentType: "application/pdf" },
+    ] : undefined;
 
-      const marketingResults = await downloadMarketingPhotos(marketingEntries, {
-        loadAsset: loadReportAsset,
-        trackImageBytes,
-        originalImageExtension,
-        concurrency: CONCURRENCY,
-      });
+    const recipients = regenerationRecipients ?? [ADMIN_EMAIL, inspectorEmail];
+    const targets = Array.from(new Set(recipients.map((email) => email.trim().toLowerCase())))
+      .map((email) => ({ email, isAdmin: email === ADMIN_EMAIL }));
 
-      const marketingAssets = marketingResults
-        .map((r, idx) => {
-          if (r.status === "rejected") {
-            const { slotKey, i } = marketingEntries[idx];
-            console.warn(`Marketing photo fetch failed for ${slotKey}[${i}]:`, r.reason?.message);
-            return null;
-          }
-          return r.value;
-        })
-        .filter(Boolean);
-      if (marketingAssets.length !== marketingEntries.length) {
-        throw new Error(
-          `Could not retrieve ${marketingEntries.length - marketingAssets.length} of ${marketingEntries.length} marketing photos. The existing report was not replaced.`,
-        );
-      }
-      logStage("assets.validated", {
-        roomPhotos: photoAssets.length,
-        marketingPhotos: marketingAssets.length,
-        imageBytes: downloadedImageBytes,
-      });
-
-      const dateLabel = formatDate(inspectionDate);
-      const emailSubjectTitle = docTitle || schema.emailSubjectPrefix;
-      const subjectAddress = propertyAddress.replace(/[\r\n]+/g, " ").slice(0, 500);
-      const subject = `${emailSubjectTitle} — ${subjectAddress} — ${dateLabel}`;
-      const cleanAddr = (propertyAddress ?? "Property").replace(
-        /[^a-zA-Z0-9]/g,
-        "_",
-      );
-      const filePrefix = emailSubjectTitle.replace(/\s+/g, "_");
-      const pdfName = `${filePrefix}_${cleanAddr}_${inspectionDate}_Report.pdf`;
-      const zipName = `${inspectionDate}_${filePrefix}_${cleanAddr}_Report.zip`
-        .replace(/[^a-zA-Z0-9._-]/g, "_");
-
-      // ── 3. Build/save PDF while streaming originals into a ZIP ───
-      // These workloads are independent. Running them together lets native
-      // image/PDF work use the second CPU while the archive waits on Storage.
-      // ZIP sources remain serial and bounded inside writeReportZip.
-      const { pdfStoragePath, zipStoragePath } = buildReportArtifactPaths(
-        schema.collection,
-        inspectionId,
-        generationId,
-      );
-      const zipFile = bucket.file(zipStoragePath);
-      const zipAbortController = new AbortController();
-
-      const pdfBuild = buildPDF({
-        propertyAddress,
-        inspectionDate,
-        inspectorName,
-        rooms,
-        photoAssets,
-        schema,
-        docTitle,
-        sigAssets,
-        reportSubtype,
-      }).then((pdfBuffer) => {
-        logStage("pdf.built", { pdfBytes: pdfBuffer.length });
-        return pdfBuffer;
-      });
-
-      const pdfWork = pdfBuild.then(async (pdfBuffer) => {
-        await bucket.file(pdfStoragePath)
-          .save(pdfBuffer, { metadata: { contentType: "application/pdf" } });
-        const [pdfUrl] = await bucket.file(pdfStoragePath).getSignedUrl({
-          action: "read",
-          expires: Date.now() + 10 * 365 * 24 * 60 * 60 * 1000,
-        });
-        logStage("pdf.saved", { pdfBytes: pdfBuffer.length, pdfStoragePath });
-        return { pdfBuffer, pdfUrl };
-      }).catch((error) => {
-        zipAbortController.abort(error);
-        throw error;
-      });
-
-      const zipWork = writeReportZip({
-        zipAssets,
-        marketingAssets,
-        inspectionDate,
-        reportFile: pdfBuild.then((pdfBuffer) => ({ filename: pdfName, buffer: pdfBuffer })),
-        openAssetStream: openReportAssetStream,
-        signal: zipAbortController.signal,
-        destination: zipFile.createWriteStream({
-          resumable: false,
-          metadata: {
-            contentType: "application/zip",
-            contentDisposition: `attachment; filename="${zipName}"`,
-          },
-        }),
-      }).then(async ({ sourceBytes, zipBytes }) => {
-        const [photosDownloadUrl] = await zipFile.getSignedUrl({
-          action: "read",
-          expires: Date.now() + 90 * 24 * 60 * 60 * 1000,
-        });
-        logStage("zip.saved", {
-          zipBytes,
-          archivedImageBytes: sourceBytes,
-          zipStoragePath,
-        });
-        return { photosDownloadUrl, sourceBytes, zipBytes };
-      });
-
-      const [pdfOutcome, zipOutcome] = await Promise.allSettled([pdfWork, zipWork]);
-      if (pdfOutcome.status === "rejected" || zipOutcome.status === "rejected") {
-        zipAbortController.abort(
-          pdfOutcome.status === "rejected" ? pdfOutcome.reason : zipOutcome.reason,
-        );
-        throw pdfOutcome.status === "rejected" ? pdfOutcome.reason : zipOutcome.reason;
-      }
-
-      const { pdfBuffer, pdfUrl } = pdfOutcome.value;
-      const zipResult = zipOutcome.value;
-      const { photosDownloadUrl, sourceBytes: archivedImageBytes, zipBytes } = zipResult;
-      logStage("artifacts.saved", {
-        pdfBytes: pdfBuffer.length,
-        zipBytes,
-        archivedImageBytes,
-        pdfStoragePath,
-        zipStoragePath,
-      });
-
-      // ── 6. Send emails via Resend ──────────────────────────────────
-      const { Resend } = await import("resend");
-      const resend = new Resend(RESEND_API_KEY.value());
-      const attachments = [
-        { filename: pdfName, content: pdfBuffer },
-      ];
-
-      const targets = isServerRegeneration && Array.isArray(regenerationRecipients)
-        ? Array.from(new Set(regenerationRecipients.map((email) => email.trim().toLowerCase())))
-            .map((email) => ({ email, isAdmin: email === ADMIN_EMAIL }))
-        : [
-            { email: ADMIN_EMAIL, isAdmin: true },
-            ...(inspectorEmail ? [{ email: inspectorEmail, isAdmin: false }] : []),
-          ];
-
-      const emailResults = await Promise.allSettled(
-        targets.map((t) =>
-          resend.emails.send({
-            from: `${schema.fromName} <inspections@mxn.au>`,
-            to: t.email,
-            subject,
-            reply_to: ADMIN_EMAIL,
-            html: buildEmailHtml({
-              propertyAddress,
-              inspectionDate: dateLabel,
-              inspectorName,
-              rooms,
-              isAdmin: t.isAdmin,
-              schema,
-              docTitle,
-              reportSubtype,
-              photosDownloadUrl,
-            }),
-            attachments,
-          }),
-        ),
-      );
-
-      const emailDelivery = normaliseEmailDeliveries(emailResults, targets);
-      const adminDelivery = emailDelivery.find((delivery) => delivery.isAdmin);
-      if ((!isServerRegeneration || !Array.isArray(regenerationRecipients)) && !adminDelivery?.sent) {
-        const reason = adminDelivery?.error ?? "Unknown";
-        throw new Error(`Admin email send failed: ${reason}`);
-      }
-      const emailsSent = emailDelivery
-        .filter((delivery) => delivery.sent)
-        .map((delivery) => delivery.email);
-      const emailFailures = emailDelivery
-        .filter((delivery) => !delivery.sent)
-        .map((delivery) => ({ email: delivery.email, error: delivery.error }));
-
-      logStage("email.finished", {
-        sentCount: emailsSent.length,
-        failedCount: emailFailures.length,
-        providerIds: emailDelivery
-          .filter((delivery) => delivery.providerId)
-          .map((delivery) => delivery.providerId),
-      });
-
-      const publishBatch = db.batch();
-      publishBatch.set(docRef.collection("artifactGenerations").doc(generationId), {
-        generationId,
+    // Publish and reserve delivery atomically. Once a provider could have
+    // accepted mail, neither a lost acknowledgement nor a timeout can turn
+    // the report back into a draft. Keep processing until results are known.
+    const artifactRef = docRef.collection("artifactGenerations").doc(generationId);
+    const files = { generationId, pdfUrl, pdfStoragePath, photosDownloadUrl, photosStoragePath: zipStoragePath };
+    publicationUncertain = true;
+    published = await update((transaction, current) => {
+      if (current.generationDeliveryStartedAt) throw new Error("Report delivery has already started.");
+      const timestamp = firebaseAdmin.firestore.FieldValue.serverTimestamp();
+      const remove = firebaseAdmin.firestore.FieldValue.delete();
+      transaction.delete(recoveryRef(docRef));
+      if (isServerRegeneration) transaction.delete(jobRef);
+      transaction.set(artifactRef, {
+        ...files,
         reportType,
         reportSubtype: reportSubtype ?? null,
-        pdfUrl,
-        pdfStoragePath,
-        photosDownloadUrl,
-        photosStoragePath: zipStoragePath,
         pdfBytes: pdfBuffer.length,
         zipBytes,
-        emailsSent,
-        emailFailures,
-        publishedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        publishedAt: timestamp,
       });
-      publishBatch.set(docRef.collection("activity").doc(), {
+      transaction.set(docRef.collection("activity").doc(), {
         kind: "lifecycle",
         type: isServerRegeneration ? "report.regenerated" : "report.generated",
         label: isServerRegeneration ? "Report regenerated" : "Report generated",
         actor: activityActor,
         generationId,
-        createdAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
+        createdAt: timestamp,
       });
+      transaction.update(docRef, {
+        ...files,
+        generationDeliveryStartedAt: timestamp,
+        "generationWork.phase": "email",
+        "generationWork.touchedAt": timestamp,
+        publishedRegenerationRunId: isServerRegeneration ? draftData.regenerationRunId ?? null : remove,
+        completedAt: timestamp,
+        hasRecoverySnapshot: remove,
+        emailDeliveryUnconfirmed: true,
+        emailsSent: [],
+        emailFailures: [],
+        emailProviderIds: [],
+      });
+    });
+    publicationUncertain = false;
+    if (!published) {
+      // A different task won the transaction. Its artifact folder is separate.
+      await Promise.all([clean(root), clean(storagePrefix + "generations/" + artifactId + "/")]);
+      return { status: 409 };
+    }
+    logStage("report.published");
+    const emailResults = await Promise.allSettled(
+      targets.map((t, index) =>
+        resend.emails.send({
+          from: `${schema.fromName} <inspections@mxn.au>`,
+          to: t.email,
+          subject,
+          replyTo: ADMIN_EMAIL,
+          html: buildEmailHtml({
+            propertyAddress,
+            inspectionDate: dateLabel,
+            inspectorName,
+            rooms,
+            isAdmin: t.isAdmin,
+            schema,
+            docTitle,
+            reportSubtype,
+            photosDownloadUrl,
+            pdfDownloadUrl: attachments ? null : pdfUrl,
+          }),
+          attachments,
+        }, { idempotencyKey: `everhomes/${generationId}/${index}` }),
+      ),
+    );
+
+    const emailDelivery = normaliseEmailDeliveries(emailResults, targets);
+    const emailDeliveryUnconfirmed = emailDelivery.some((delivery) => delivery.providerStatus === "unknown");
+    const emailsSent = emailDelivery
+      .filter((delivery) => delivery.sent)
+      .map((delivery) => delivery.email);
+    const emailFailures = emailDelivery
+      .filter((delivery) => delivery.providerStatus === "failed")
+      .map((delivery) => ({ email: delivery.email, error: delivery.error }));
+
+    logStage("email.finished", {
+      sentCount: emailsSent.length,
+      failedCount: emailFailures.length,
+      providerIds: emailDelivery
+        .filter((delivery) => delivery.providerId)
+        .map((delivery) => delivery.providerId),
+    });
+
+    const recorded = await update((transaction) => {
+      const remove = firebaseAdmin.firestore.FieldValue.delete();
+      transaction.update(artifactRef, { emailsSent, emailFailures, emailDeliveryUnconfirmed });
       for (const delivery of emailDelivery) {
-        publishBatch.set(docRef.collection("activity").doc(), {
+        transaction.set(docRef.collection("activity").doc(), {
           ...emailActivityRecord(delivery, {
             action: isServerRegeneration ? "regeneration" : "generation",
             actor: activityActor,
@@ -774,131 +724,111 @@ export const generateInspectionReport = onRequest(
           createdAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
         });
       }
-      publishBatch.update(docRef, {
-        status: "complete",
-        pdfUrl,
-        pdfStoragePath,
-        photosDownloadUrl,
-        photosStoragePath: zipStoragePath,
-        generationId,
+      transaction.update(docRef, {
+        ...finishPublishedGeneration(remove),
+        emailDeliveryUnconfirmed: emailDeliveryUnconfirmed || remove,
         emailsSent,
         emailFailures,
         emailProviderIds: emailDelivery
           .filter((delivery) => delivery.providerId)
           .map((delivery) => ({ email: delivery.email, id: delivery.providerId })),
-        error: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationError: firebaseAdmin.firestore.FieldValue.delete(),
-        generationDeadlineWarning: firebaseAdmin.firestore.FieldValue.delete(),
-        generationDeadlineReachedAt: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationPhase: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationPhaseStartedAt: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRunId: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRequestedBy: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRecipients: firebaseAdmin.firestore.FieldValue.delete(),
-        completedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
       });
-      await publishBatch.commit();
-      logStage("report.published");
-      published = true;
-      clearTimeout(_deadlineTimer);
-      _deadlineTimer = null;
+    });
+    if (!recorded) return { status: 409 };
+    // Release only the source objects and temporary work after completion.
+    // Note: zipStoragePath is intentionally NOT deleted here.
+    // It persists so reports can be regenerated after individual photos are
+    // removed. Signature files also persist because they are not in the ZIP.
 
-      // ── 7. Delete individual photos from Storage ───────────────────
-      const toDelete = [
-        ...zipAssets.filter((p) => p.storagePath),
-        ...marketingAssets.filter((p) => p.storagePath),
-      ];
-      // Note: zipStoragePath is intentionally NOT deleted here.
-      // It persists so reports can be regenerated after individual photos are
-      // removed. Signature files also persist because they are not in the ZIP.
+    const sourcePhotoPrefixes = [
+      workPrefix,
+      `${storagePrefix}photos/`,
+      `${storagePrefix}marketing/`,
+    ];
+    // Never use an asset path supplied in the request as a deletion target.
+    if (isServerRegeneration && draftData.regenerationRunId) {
+      sourcePhotoPrefixes.push(`${storagePrefix}regen_photos/${draftData.regenerationRunId}/`);
+    }
+    const deleteResults = await Promise.allSettled(
+      sourcePhotoPrefixes.map((prefix) => bucket.deleteFiles({ prefix })),
+    );
+    const failedDeletes = deleteResults.filter(
+      (r) => r.status === "rejected",
+    ).length;
+    if (failedDeletes) {
+      console.warn(
+        `${failedDeletes}/${deleteResults.length} photo cleanup operations failed — manual cleanup needed for ${schema.collection}/${inspectionId}/`,
+      );
+    }
 
-      const sourcePhotoPrefixes = [
-        `${storagePrefix}photos/`,
-        `${storagePrefix}marketing/`,
-      ];
-      const restoredRegenerationPaths = toDelete
-        .map((photo) => photo.storagePath)
-        .filter((storagePath) =>
-          storagePath
-          && !sourcePhotoPrefixes.some((prefix) => storagePath.startsWith(prefix)),
-        );
-      const deleteResults = await Promise.allSettled([
-        ...sourcePhotoPrefixes.map((prefix) => bucket.deleteFiles({ prefix })),
-        ...restoredRegenerationPaths.map((storagePath) =>
-          bucket.file(storagePath).delete({ ignoreNotFound: true }),
-        ),
-      ]);
-      const failedDeletes = deleteResults.filter(
-        (r) => r.status === "rejected",
-      ).length;
-      if (failedDeletes) {
-        console.warn(
-          `${failedDeletes}/${deleteResults.length} photo cleanup operations failed — manual cleanup needed for ${schema.collection}/${inspectionId}/`,
-        );
+    return { status: 200, body: { success: true, pdfUrl, emailDeliveryUnconfirmed, emailsSent, emailFailures } };
+  } catch (err) {
+    console.error("Report task failed:", taskId, err.message);
+    // Never delete a checkpoint after an ambiguous transaction response.
+    // A successful commit has already transferred ownership to the next task.
+    if (!published && !publicationUncertain && transient(err) && work.retries < MAX_STEP_RETRIES) {
+      const requeued = await next(retryWork(work));
+      if (requeued) {
+        await clean(root);
+        await clean(storagePrefix + "generations/" + artifactId + "/");
       }
-
-      // ── 8. Mark complete ───────────────────────────────────────────
-      clearTimeout(_deadlineTimer);
-      if (res.headersSent) return; // deadline fired while we were finishing up
-      return res.status(200).json({
-        success: true,
-        pdfUrl,
-        emailsSent,
-        emailFailures,
+      return { status: requeued ? 202 : 409 };
+    }
+    // A late error (including a lost acknowledgement of the publish commit)
+    // must never demote a completed report or remove its downloadable files.
+    const failed = await update((transaction, current) => {
+      const remove = firebaseAdmin.firestore.FieldValue.delete();
+      const timestamp = firebaseAdmin.firestore.FieldValue.serverTimestamp();
+      if (isServerRegeneration) transaction.delete(jobRef);
+      const keepPublished = isPublishedReport(current);
+      if (keepPublished && current.generationId === generationId) {
+        transaction.update(docRef, finishPublishedGeneration(remove));
+        return;
+      }
+      transaction.update(docRef, {
+        status: keepPublished ? "complete" : "failed",
+        activeGenerationId: remove,
+        generationWork: remove,
+        generationDeliveryStartedAt: remove,
+        generationDeadlineWarning: remove,
+        generationDeadlineReachedAt: remove,
+        error: keepPublished ? remove : String(err.message ?? "Report generation failed").slice(0, 1000),
+        failedAt: keepPublished ? remove : timestamp,
+        ...(isServerRegeneration ? {
+          regenerationError: String(err.message ?? "Report generation failed").slice(0, 1000),
+          regenerationPhase: "failed",
+          regenerationFinishedAt: timestamp,
+          regenerationPhaseStartedAt: remove,
+          regenerationProgress: remove,
+          regenerationRunId: remove,
+          regenerationRequestedBy: remove,
+          regenerationRecipients: remove,
+          regenFailedAt: timestamp,
+        } : {}),
       });
-    } catch (err) {
-      clearTimeout(_deadlineTimer);
-      if (res.headersSent) return; // deadline already responded
-      console.error("generateInspectionReport failed:", err);
-      if (!claimed) {
-        return res.status(err.status ?? 409).json({
-          error: err.message ?? "Report could not be claimed for generation.",
-        });
-      }
-      if (!published) {
-        await firebaseAdmin.storage().bucket()
-          .deleteFiles({ prefix: `${schema.collection}/${inspectionId}/generations/${generationId}/` })
-          .catch(() => {});
-      }
-      const failureUpdate = isServerRegeneration && draftData.pdfUrl
-        ? {
-              status: "complete",
-              regenerationError: err.message,
-              regenerationPhase: "failed",
-              regenerationFinishedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-              regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
-              regenerationRunId: firebaseAdmin.firestore.FieldValue.delete(),
-              regenerationRecipients: firebaseAdmin.firestore.FieldValue.delete(),
-              regenFailedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-              generationDeadlineWarning: firebaseAdmin.firestore.FieldValue.delete(),
-              generationDeadlineReachedAt: firebaseAdmin.firestore.FieldValue.delete(),
-            }
-          : {
-              status: "failed",
-              error: err.message,
-              failedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-              generationDeadlineWarning: firebaseAdmin.firestore.FieldValue.delete(),
-              generationDeadlineReachedAt: firebaseAdmin.firestore.FieldValue.delete(),
-            };
-      await docRef
-        .update(failureUpdate)
-        .catch(() => {});
-      await docRef.collection("activity").add({
+      transaction.set(docRef.collection("activity").doc(), {
         kind: "lifecycle",
         type: isServerRegeneration ? "report.regeneration_failed" : "report.generation_failed",
         label: isServerRegeneration ? "Regeneration failed" : "Report generation failed",
         actor: activityActor,
         generationId,
-        error: err.message ?? "Unknown generation failure",
-        createdAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-      }).catch(() => {});
-      return res
-        .status(500)
-        .json({ error: "Report generation failed", details: err.message });
+        error: String(err.message ?? "Unknown generation failure").slice(0, 1000),
+        createdAt: timestamp,
+      });
+    }).catch((error) => {
+      console.error("Could not record generation failure:", error.message);
+      return false;
+    });
+    if (failed) {
+      await clean(workPrefix);
+      if (!published && !publicationUncertain) await clean(storagePrefix + "generations/" + artifactId + "/");
+      if (isServerRegeneration && draftData.regenerationRunId) {
+        await clean(storagePrefix + "regen_photos/" + draftData.regenerationRunId + "/");
+      }
     }
-  },
-);
+    return { status: !failed || published || publicationUncertain ? 409 : 500 };
+  }
+}
 
 // ─── PDF Builder ──────────────────────────────────────────────────────────────
 
@@ -1990,6 +1920,7 @@ function buildEmailHtml({
   docTitle,
   reportSubtype,
   photosDownloadUrl,
+  pdfDownloadUrl,
 }) {
   const safeAddress = escapeHtml(propertyAddress);
   const safeInspectorName = escapeHtml(inspectorName || "Unknown");
@@ -2137,7 +2068,7 @@ function buildEmailHtml({
     </table>
 
     <p style="font-size:12px;color:#94A3B8;line-height:1.7;margin:0 0 16px;">
-      The full inspection report (PDF) is attached to this email.
+      ${pdfDownloadUrl ? `<a href="${escapeHtml(pdfDownloadUrl)}">Download the full report (PDF)</a>` : "The full inspection report (PDF) is attached to this email."}
       ${isAdmin ? `<br>Everhomes Staff: ${safeInspectorName}` : "A copy has also been sent to the Everhomes administration team."}
     </p>
 

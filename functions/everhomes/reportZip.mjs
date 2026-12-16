@@ -6,7 +6,7 @@ function reportDateFolder(inspectionDate) {
   return /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "Undated";
 }
 
-function safeReportFilename(value) {
+export function safeReportFilename(value) {
   const basename = String(value ?? "Report.pdf")
     .replaceAll("\\", "/")
     .split("/")

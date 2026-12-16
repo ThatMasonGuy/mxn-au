@@ -89,6 +89,9 @@ export const resendReport = onRequest(
     if (!snap.exists) return res.status(404).json({ error: 'Report not found' })
 
     const data = snap.data()
+    if (data.activeGenerationId || data.regenerationRunId || ['processing', 'regenerating'].includes(data.status)) {
+      return res.status(409).json({ error: 'Wait for report generation to finish before resending.' })
+    }
     if (!data.pdfUrl) {
       return res.status(400).json({ error: 'No PDF available — report may not have completed' })
     }

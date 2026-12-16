@@ -3,10 +3,13 @@ import { firebaseAdmin, db } from '../config/firebase.mjs'
 import { sanitiseActivityActor } from './reportActivity.mjs'
 import { randomUUID } from 'node:crypto'
 import { PhotoUploadRequestError, storeDraftPhoto } from './draftPhotoUpload.mjs'
+import { submissionProgress } from './reportTasks.mjs'
+import { expandDraftPhotos } from './reportDraftPhotos.mjs'
+import { canSubmitDraft, getRecoverySnapshot, isPublishedReport, recoveryRef, reportStatus } from './reportGeneration.mjs'
 
 const REGION = 'australia-southeast1'
 // Keep browser recovery snapshots well below Firestore's document limit. Final
-// submission atomically replaces this snapshot with a regeneration-safe payload.
+// submission moves the snapshot to a separate document until publication.
 const MAX_DRAFT_BYTES = 450 * 1024
 const MAX_FAILURE_EVENTS = 50
 const REPORT_COLLECTIONS = Object.freeze({
@@ -87,10 +90,12 @@ function draftSummary(draft = {}) {
 
 function draftStatusPayload(data = {}) {
   return {
-    status: data.status ?? 'draft',
+    ...submissionProgress(data),
+    status: reportStatus(data) ?? 'draft',
     pdfUrl: data.pdfUrl ?? null,
     photosDownloadUrl: data.photosDownloadUrl ?? null,
-    error: data.error ?? null,
+    error: reportStatus(data) === 'failed' ? data.error ?? null : null,
+    emailDeliveryUnconfirmed: data.emailDeliveryUnconfirmed === true,
     emailsSent: Array.isArray(data.emailsSent) ? data.emailsSent : [],
     emailFailures: Array.isArray(data.emailFailures) ? data.emailFailures : [],
     draftRevision: data.draftRevision ?? 0,
@@ -197,11 +202,12 @@ export const syncEverhomesDraft = endpoint('sync', async (req, res) => {
       if (current.draftAccessKey !== session.draftAccessKey) {
         throw new DraftRequestError(403, 'This draft belongs to a different session')
       }
-      if (['processing', 'regenerating', 'deleting', 'complete'].includes(current.status)) {
+      if (!canSubmitDraft(current)) {
         throw new DraftRequestError(409, 'This report has already been submitted')
       }
 
       const draftRevision = (Number(current.draftRevision) || 0) + 1
+      if (current.hasRecoverySnapshot) transaction.delete(recoveryRef(ref))
       const resetFailedSubmission = current.status === 'failed'
         ? {
             submissionPayload: firebaseAdmin.firestore.FieldValue.delete(),
@@ -215,6 +221,7 @@ export const syncEverhomesDraft = endpoint('sync', async (req, res) => {
         ...summary,
         ...resetFailedSubmission,
         status: 'draft',
+        hasRecoverySnapshot: firebaseAdmin.firestore.FieldValue.delete(),
         draftSnapshot: draft,
         draftBytes: bytes,
         draftRevision,
@@ -255,13 +262,14 @@ export const syncEverhomesDraft = endpoint('sync', async (req, res) => {
 
 export const getEverhomesDraft = endpoint('get', async (req, res) => {
   const session = parseSession(req.body)
-  const { data } = await findDraft(session)
+  const { ref, data } = await findDraft(session)
   const includeDraft = req.body?.includeDraft !== false
+  const draft = includeDraft ? await getRecoverySnapshot(ref, data) : undefined
 
   res.status(200).json({
     ok: true,
     ...draftStatusPayload(data),
-    draft: includeDraft ? data.draftSnapshot ?? null : undefined,
+    draft: expandDraftPhotos(draft, `${session.collection}/${session.draftId}/`),
     latestUploadFailure: data.latestUploadFailure ?? null,
   })
 })
@@ -277,7 +285,7 @@ export const recordEverhomesUploadFailure = endpoint('upload-failure', async (re
   if (!current.exists || current.data().draftAccessKey !== session.draftAccessKey) {
     throw new DraftRequestError(403, 'This upload failure does not belong to the current draft')
   }
-  if (['processing', 'regenerating', 'deleting', 'complete'].includes(current.data().status)) {
+  if (!canSubmitDraft(current.data())) {
     throw new DraftRequestError(409, 'This report has already been submitted')
   }
 
@@ -311,7 +319,7 @@ export const deleteEverhomesDraft = endpoint('delete', async (req, res) => {
     if (data.draftAccessKey !== session.draftAccessKey) {
       throw new DraftRequestError(403, 'This resume link does not have access to the draft')
     }
-    if (!['draft', 'failed', 'pending', 'deleting'].includes(data.status)) {
+    if (isPublishedReport(data) || (data.status !== 'deleting' && !canSubmitDraft(data))) {
       throw new DraftRequestError(409, 'A submitted or active report cannot be cleared from the staff form')
     }
     transaction.update(ref, {

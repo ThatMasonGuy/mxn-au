@@ -2,6 +2,7 @@ import { onRequest } from 'firebase-functions/v2/https'
 import { firebaseAdmin, db } from '../config/firebase.mjs'
 import { requireEverhomesAdmin } from './requireEverhomesAdmin.mjs'
 import { canDeleteEverhomesReport } from './reportDeletionPolicy.mjs'
+import { canSubmitDraft } from './reportGeneration.mjs'
 
 const REPORT_COLLECTIONS = new Set(['inspections', 'handovers'])
 const REPORT_ID_PATTERN = /^[A-Za-z0-9_-]{1,128}$/
@@ -45,7 +46,7 @@ export const deleteEverhomesReport = onRequest(
         }
 
         originalStatus = snapshot.data()?.status
-        if (!canDeleteEverhomesReport(originalStatus)) {
+        if (!canDeleteEverhomesReport(originalStatus) || !canSubmitDraft(snapshot.data())) {
           const error = new Error('Only draft or failed reports can be deleted. Completed and active reports are protected.')
           error.status = 409
           throw error

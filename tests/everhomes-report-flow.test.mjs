@@ -6,6 +6,7 @@ import { createPersistedState } from 'pinia-plugin-persistedstate'
 
 import handoverSchema from '../src/features/everhomes/schemas/handover.js'
 import { useEverhomesReportStore } from '../src/features/everhomes/stores/useEverhomesReportStore.js'
+import { acceptedReportProgress, reportDeliveryMessage, submissionStatus } from '../src/features/everhomes/utils/reportSubmission.js'
 import {
   applyFailedPhotoRecoveryState,
   prepareRestoredPhoto,
@@ -155,14 +156,51 @@ test('Inspection and Handover drafts persist and restore independently', (t) => 
   const [inspection, handover] = openStores()
   inspection.setup.propertyAddress = '1 Inspection Street'
   handover.setup.propertyAddress = '2 Handover Street'
+  handover.setup.reportId = 'submitted-handover'
+  handover.pendingSubmissionId = handover.setup.reportId
+  handover.pendingGeneration = acceptedReportProgress({
+    status: 'processing', submissionAccepted: true,
+    generationProgress: { phase: 'packaging', completed: 25, total: 244, estimatedRemainingSeconds: 840 },
+  }, 1_000)
   inspection.$persist()
   handover.$persist()
 
   const [restoredInspection, restoredHandover] = openStores()
   assert.equal(restoredInspection.setup.propertyAddress, '1 Inspection Street')
   assert.equal(restoredHandover.setup.propertyAddress, '2 Handover Street')
+  assert.equal(restoredInspection.pendingSubmissionId, null)
+  assert.equal(restoredHandover.pendingSubmissionId, 'submitted-handover')
+  assert.equal(restoredHandover.pendingGeneration.finishAt, 841_000)
+  assert.equal(restoredHandover.pendingGeneration.completed, 25)
+  assert.equal(restoredInspection.pendingGeneration, null)
   restoredInspection.resetAll()
   assert.equal(restoredHandover.setup.propertyAddress, '2 Handover Street')
+  restoredHandover.resetAll()
+  assert.equal(restoredHandover.pendingSubmissionId, null)
+  assert.equal(restoredHandover.pendingGeneration, null)
+})
+
+test('missing and unfamiliar status checks never invite a second submission', () => {
+  for (const response of [null, {}, { status: 'unknown' }, { status: 'deleting' }]) {
+    assert.equal(submissionStatus(response), 'unconfirmed')
+  }
+  for (const status of ['pending', 'processing', 'regenerating']) {
+    assert.equal(submissionStatus({ status }), 'processing')
+  }
+  for (const status of ['complete', 'draft', 'failed']) {
+    assert.equal(submissionStatus({ status }), status)
+  }
+})
+
+test('staff see only acknowledged email results when a report is published', () => {
+  assert.equal(reportDeliveryMessage({}), 'Your report is ready.')
+  assert.match(reportDeliveryMessage({ emailsSent: ['staff@example.test'] }), /emailed to staff@example\.test/i)
+  assert.match(reportDeliveryMessage({
+    emailsSent: ['staff@example.test'], emailFailures: [{ email: 'admin@example.test' }],
+  }), /could not be sent to admin@example\.test/i)
+  assert.match(reportDeliveryMessage({
+    emailDeliveryUnconfirmed: true, emailsSent: ['prior@example.test'],
+  }), /couldn’t confirm whether the emails were sent/i)
 })
 
 test('all-N/A sections require an explicit valid overall status', () => {

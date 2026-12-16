@@ -136,6 +136,10 @@ function createEverhomesReportStore(reportType) {
         // the same Pinia identity or persisted browser cache.
         const activeReportType = ref(reportType)
         const cacheVersion = ref(null)  // from schema.cacheVersion e.g. 'v1'
+        // A reload must return to status checks without backing up or submitting
+        // the same checklist again. Keep this out of the editable draft snapshot.
+        const pendingSubmissionId = ref(null)
+        const pendingGeneration = ref(null)
 
         // ── Setup state ───────────────────────────────────────────────────────
         const setup = reactive({
@@ -208,6 +212,8 @@ function createEverhomesReportStore(reportType) {
          * The plugin will overwrite localStorage on the next reactive change.
          */
         function resetAll() {
+            pendingSubmissionId.value = null
+            pendingGeneration.value = null
             setup.propertyAddress  = ''
             setup.inspectionDate   = ''
             setup.inspectorName    = ''
@@ -236,6 +242,8 @@ function createEverhomesReportStore(reportType) {
         return {
             reportType: activeReportType,
             cacheVersion,
+            pendingSubmissionId,
+            pendingGeneration,
             setup,
             checklistSections,
             checklistData,
@@ -262,6 +270,8 @@ function createEverhomesReportStore(reportType) {
                     return JSON.stringify({
                         reportType:        state.reportType,
                         cacheVersion:      state.cacheVersion,
+                        pendingSubmissionId: state.pendingSubmissionId,
+                        pendingGeneration: state.pendingSubmissionId ? state.pendingGeneration : null,
                         setup:             state.setup,
                         checklistSections: state.checklistSections,
                         checklistData:     serialiseChecklistData(state.checklistData),
@@ -278,9 +288,13 @@ function createEverhomesReportStore(reportType) {
                 deserialize(raw) {
                     try {
                         const data = JSON.parse(raw)
+                        const pendingSubmissionId = data.pendingSubmissionId === data.setup?.reportId
+                            ? data.pendingSubmissionId ?? null : null
                         return {
                             reportType,
                             cacheVersion:      data.cacheVersion      ?? null,
+                            pendingSubmissionId,
+                            pendingGeneration: pendingSubmissionId ? data.pendingGeneration ?? null : null,
                             setup:             data.setup             ?? {},
                             checklistSections: data.checklistSections ?? [],
                             checklistData:     rehydrateChecklistData(data.checklistData),

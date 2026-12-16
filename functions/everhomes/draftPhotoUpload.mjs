@@ -1,5 +1,6 @@
+import { canSubmitDraft } from './reportGeneration.mjs'
+
 const IMAGE_TYPES = new Set(['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/heic', 'image/heif', 'image/avif'])
-const MUTABLE_STATUSES = new Set(['draft', 'pending', 'failed'])
 const MAX_PHOTO_BYTES = 15 * 1024 * 1024
 
 export class PhotoUploadRequestError extends Error {
@@ -28,7 +29,7 @@ export async function storeDraftPhoto({ session, storagePath, contentType, bytes
   if (draft.draftAccessKey !== session.draftAccessKey) {
     throw new PhotoUploadRequestError(403, 'This photo does not belong to the current draft')
   }
-  if (!MUTABLE_STATUSES.has(draft.status)) {
+  if (!canSubmitDraft(draft)) {
     throw new PhotoUploadRequestError(409, 'This report has already been submitted')
   }
   const token = newToken()

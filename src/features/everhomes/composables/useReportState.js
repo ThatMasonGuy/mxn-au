@@ -21,7 +21,7 @@
 //   - Accordion open/close state → SectionAccordion.vue
 //   - Caption editing state → PhotoPanel.vue
 
-import { computed, reactive, ref, watch, onMounted, onUnmounted } from 'vue'
+import { computed, reactive, ref, toRef, watch, onMounted, onUnmounted } from 'vue'
 import {
     ref as storageRef,
     uploadBytesResumable,
@@ -63,6 +63,8 @@ import { describeReportUploadFailure, photoBackupFailure } from '../utils/report
 import { clearReportSession } from '../utils/reportClear.js'
 import { waitForReportUpload } from '../utils/reportUploadTask.js'
 import { hasOtherLocalReport, resolveReportResume } from '../utils/reportResume.js'
+import { expandDraftPhotos, serialiseDraftPhoto, submissionPhotos } from '../../../../functions/everhomes/reportDraftPhotos.mjs'
+import { acceptedReportProgress } from '../utils/reportSubmission.js'
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -133,7 +135,7 @@ export function useReportState(schema) {
     const isOnline = ref(navigator.onLine)
     const resumeRequested = ref(window.location.hash.startsWith('#everhomes-draft='))
     const backedUpDraftId = ref(null)
-    const submittedReport = reactive({ reportId: null, status: '', pdfUrl: null })
+    const submittedReport = reactive({ reportId: null, status: '', pdfUrl: null, progress: null })
     const hasOtherLocalDraft = computed(() => hasOtherLocalReport(store, submittedReport.reportId))
     const fatalError = reactive({
         open: false,
@@ -191,26 +193,9 @@ export function useReportState(schema) {
         return `${crypto.randomUUID().replaceAll('-', '')}${crypto.randomUUID().replaceAll('-', '')}`
     }
 
-    function syncablePhoto(photo = {}) {
-        return {
-            id: photo.id ?? null,
-            url: photo.url ?? null,
-            thumbUrl: photo.url ?? photo.thumbUrl ?? null,
-            storagePath: photo.storagePath ?? '',
-            intendedStoragePath: photo.intendedStoragePath ?? photo.storagePath ?? '',
-            caption: photo.caption ?? '',
-            errorCode: photo.errorCode ?? null,
-            errorMessage: photo.errorMessage ?? '',
-            retryable: photo.retryable !== false,
-            retryNote: photo.retryNote ?? '',
-            attempts: photo.attempts ?? 0,
-            fileSize: photo.fileSize ?? 0,
-            localBackupAvailable: photo.localBackupAvailable !== false,
-            uploadStatus: photo.uploadStatus === 'done' ? 'done' : 'failed',
-        }
-    }
-
     function buildDraftSnapshot() {
+        const storageRoot = `${schema.collection}/${store.setup.reportId}/`
+        const syncablePhoto = photo => serialiseDraftPhoto(photo, storageRoot)
         const checklistData = Object.fromEntries(
             Object.entries(store.checklistData).map(([sectionId, section]) => [
                 sectionId,
@@ -226,7 +211,7 @@ export function useReportState(schema) {
         )
 
         return {
-            version: 1,
+            version: 2,
             reportType,
             cacheVersion,
             setup: {
@@ -268,7 +253,7 @@ export function useReportState(schema) {
     const draftSaveQueue = createDraftSaveQueue(async () => {
         // Reset/restore can happen while a previous backup is finishing.
         // Never create a new identity for a checklist that has been cleared.
-        if (!store.hasChecklistStarted || resumeRequested.value || restoringDraft || clearingDraft) return null
+        if (!store.hasChecklistStarted || store.pendingSubmissionId || resumeRequested.value || restoringDraft || clearingDraft) return null
         if (!isOnline.value) throw new Error('Reconnect to the internet to back up this report.')
         draftSync.status = 'syncing'
         draftSync.lastError = ''
@@ -286,6 +271,10 @@ export function useReportState(schema) {
                 return result
             })
             .catch((error) => {
+                // Another tab may have submitted this report since our last save.
+                if (error.status === 409 && payload.draftId === store.setup.reportId) {
+                    store.pendingSubmissionId = payload.draftId
+                }
                 draftSync.status = navigator.onLine ? 'error' : 'offline'
                 draftSync.lastError = error.message ?? 'Unable to back up this draft.'
                 throw error
@@ -293,7 +282,7 @@ export function useReportState(schema) {
     })
 
     async function synchroniseDraft() {
-        if (resumeRequested.value || restoringDraft || !store.hasChecklistStarted) return null
+        if (store.pendingSubmissionId || resumeRequested.value || restoringDraft || !store.hasChecklistStarted) return null
         if (!isOnline.value) {
             draftSync.status = 'offline'
             throw new Error('Reconnect to the internet to back up this report.')
@@ -302,7 +291,7 @@ export function useReportState(schema) {
     }
 
     function scheduleDraftSync({ immediate = false } = {}) {
-        if (resumeRequested.value || restoringDraft || clearingDraft || !store.hasChecklistStarted || disposed) return
+        if (store.pendingSubmissionId || resumeRequested.value || restoringDraft || clearingDraft || !store.hasChecklistStarted || disposed) return
         draftSaveQueue.markChanged()
         if (!isOnline.value) {
             draftSync.status = 'offline'
@@ -390,16 +379,21 @@ export function useReportState(schema) {
             if (disposed) return false
             const resume = resolveReportResume(result)
             if (resume.kind === 'submitted') {
-                Object.assign(submittedReport, { reportId: draftId, status: resume.status, pdfUrl: resume.pdfUrl })
+                Object.assign(submittedReport, {
+                    reportId: draftId, status: resume.status, pdfUrl: resume.pdfUrl,
+                    progress: acceptedReportProgress(result),
+                })
                 draftSync.status = 'submitted'
                 return false
             }
-            const restoredChecklist = prepareRestoredChecklistData(result.draft.checklistData)
-            const restoredMarketing = prepareRestoredMarketingPhotos(result.draft.marketingPhotos)
+            // During a rolling release an older endpoint can return the raw snapshot.
+            const draft = expandDraftPhotos(result.draft, `${schema.collection}/${draftId}/`)
+            const restoredChecklist = prepareRestoredChecklistData(draft.checklistData)
+            const restoredMarketing = prepareRestoredMarketingPhotos(draft.marketingPhotos)
 
             store.resetAll()
-            Object.assign(store.setup, result.draft.setup ?? {}, { reportId: draftId, draftAccessKey })
-            store.checklistSections = result.draft.checklistSections ?? []
+            Object.assign(store.setup, draft.setup ?? {}, { reportId: draftId, draftAccessKey })
+            store.checklistSections = draft.checklistSections ?? []
             restoreObject(store.checklistData, restoredChecklist)
             restoreObject(store.marketingPhotos, restoredMarketing)
             await normaliseFailedPhotoRecovery()
@@ -448,7 +442,7 @@ export function useReportState(schema) {
         const discarded = discardLocalReport()
         resumeRequested.value = false
         await discarded
-        Object.assign(submittedReport, { reportId: null, status: '', pdfUrl: null })
+        Object.assign(submittedReport, { reportId: null, status: '', pdfUrl: null, progress: null })
         return true
     }
 
@@ -458,7 +452,7 @@ export function useReportState(schema) {
         window.addEventListener('hashchange', handleResumeHashChange)
         document.addEventListener('visibilitychange', handleVisibilityChange)
         restoreDraftFromLocation().then(async (restored) => {
-            if (disposed || resumeRequested.value) return
+            if (disposed || resumeRequested.value || store.pendingSubmissionId) return
             const normalisedPhotoCount = await normaliseFailedPhotoRecovery()
             if (store.hasChecklistStarted && (!restored || normalisedPhotoCount > 0)) {
                 scheduleDraftSync({ immediate: true })
@@ -1549,26 +1543,13 @@ export function useReportState(schema) {
             notes:     store.checklistData[section.id]?.notes   ?? '',
             items:     store.checklistData[section.id]?.items   ?? {},
             inputs:    store.checklistData[section.id]?.inputs  ?? {},
-            photos: (store.checklistData[section.id]?.photos ?? [])
-                .filter((p) => p.uploadStatus === 'done' && p.url)
-                .map((p) => ({
-                    url: p.url,
-                    caption: p.caption ?? '',
-                    storagePath: p.storagePath,
-                    fileSize: p.fileSize ?? 0,
-                })),
+            photos: submissionPhotos(store.checklistData[section.id]?.photos),
         }))
 
         const marketingPayload = {}
         if (marketingConfig?.slots) {
             for (const slot of marketingConfig.slots) {
-                const photos = (store.marketingPhotos[slot.key] ?? [])
-                    .filter((p) => p.uploadStatus === 'done' && p.url)
-                    .map((p) => ({
-                        url: p.url,
-                        storagePath: p.storagePath,
-                        fileSize: p.fileSize ?? 0,
-                    }))
+                const photos = submissionPhotos(store.marketingPhotos[slot.key], { marketing: true })
                 if (photos.length) marketingPayload[slot.key] = photos
             }
         }
@@ -1662,6 +1643,8 @@ export function useReportState(schema) {
         openFatalError,
         closeFatalError,
         draftSync,
+        pendingSubmissionId: toRef(store, 'pendingSubmissionId'),
+        pendingGeneration: toRef(store, 'pendingGeneration'),
         resumeLink,
         copyResumeLink,
         flushDraftSync,

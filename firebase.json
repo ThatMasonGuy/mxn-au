@@ -74,6 +74,8 @@
         ".git",
         "firebase-debug.log",
         "firebase-debug.*.log",
+        "mxn-au-*.json",
+        ".env*",
         "*.local"
       ]
     }

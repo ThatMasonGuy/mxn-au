@@ -4,22 +4,46 @@
 //
 // Flow:
 //   1. Load the stored submissionPayload from Firestore.
-//   2. Re-sign original assets that still exist.
+//   2. Check that any original assets needed directly are available.
 //   3. Restore deleted room/marketing photos from the retained photos ZIP.
 //   4. Refuse to regenerate if any expected asset is still unavailable.
 //   5. Reset the report status and call generateInspectionReport.
 
 import { onRequest } from 'firebase-functions/v2/https'
 import { firebaseAdmin, db } from '../config/firebase.mjs'
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
 import unzipper from 'unzipper'
 import { requireEverhomesAdmin } from './requireEverhomesAdmin.mjs'
 import { selectDirectRegenerationAssets } from './regenerationAssets.mjs'
+import { safeArchiveKey } from './reportArtifacts.mjs'
+import { runConcurrent } from './reportAssetDownloads.mjs'
 import { sanitiseActivityActor } from './reportActivity.mjs'
+import { REGENERATION_TIMEOUT_SECONDS, isPublishedReport } from './reportGeneration.mjs'
 
 const MAX_RESTORED_PHOTO_BYTES = 15 * 1024 * 1024
+const SUBMISSION_TIMEOUT_MS = 120_000
+
+// A failed HTTP request does not tell us whether the generator claimed the
+// photos or even finished publishing. Only the current Firestore record can.
+export function regenerationRequestState(current, { regenerationRunId, regenerationAccessKey, generationId }) {
+  if (!current || !regenerationRunId) return 'superseded'
+  if (current.regenerationRunId === regenerationRunId
+    && (current.activeGenerationId || current.status === 'processing')) return 'processing'
+  if (current.generationId !== generationId) {
+    const published = !current.regenerationRunId && current.publishedRegenerationRunId === regenerationRunId
+      && current.generationId && isPublishedReport(current)
+    return published ? 'published' : 'superseded'
+  }
+  if (current.regenerationRunId !== regenerationRunId) return 'superseded'
+  if (current.status === 'regenerating') {
+    return regenerationAccessKey && current.regenerationAccessKey === regenerationAccessKey
+      ? 'unclaimed' : 'superseded'
+  }
+  if (['pending', 'deleting', 'draft'].includes(current.status)) return 'superseded'
+  return ['preparing', 'restoring'].includes(current.regenerationPhase) ? 'preparing' : 'superseded'
+}
 
 function archiveImageContentType(extension) {
   return {
@@ -33,23 +57,11 @@ function archiveImageContentType(extension) {
   }[extension] ?? 'application/octet-stream'
 }
 
-function safeArchiveKey(value, fallback) {
-  const raw = String(value ?? fallback)
-  const readable = raw
-    .replace(/[^a-zA-Z0-9_-]/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 60) || fallback
-  const digest = createHash('sha256').update(raw).digest('hex').slice(0, 8)
-  return `${readable}_${digest}`
-}
-
 export const regenerateReport = onRequest(
   {
     region: 'australia-southeast1',
-    // This request waits for the generator to finish so an upstream failure can
-    // be surfaced to the admin. Its timeout is deliberately longer than the
-    // internal generator request deadline.
-    timeoutSeconds: 900,
+    // Restoring the previous archive can take longer than submitting the job.
+    timeoutSeconds: REGENERATION_TIMEOUT_SECONDS,
     memory: '4GiB',
     cpu: 2,
     concurrency: 1,
@@ -110,15 +122,16 @@ export const regenerateReport = onRequest(
       })
     }
 
-    // Deep clone so signed URLs are used only for this request and are never
-    // persisted back into the report document.
+    // Temporary restore paths belong only to this run. Keep the retained
+    // submission intact for future regeneration attempts.
     const payload = JSON.parse(JSON.stringify(data.submissionPayload))
     payload.draftAccessKey = data.draftAccessKey
 
     const bucket = firebaseAdmin.storage().bucket()
     const storagePrefix = `${collection}/${docId}/`
-    const urlExpiryMs = 60 * 60 * 1000
     const regenerationRunId = randomUUID()
+    const regenerationAccessKey = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`
+    const run = { regenerationRunId, regenerationAccessKey, generationId: data.generationId }
     const regenerationRoot = `${storagePrefix}regen_photos/${regenerationRunId}`
     const temporaryStoragePaths = []
     const archiveImageExtensions = ['jpg', 'jpeg', 'png', 'webp', 'heic', 'heif', 'avif']
@@ -151,8 +164,12 @@ export const regenerateReport = onRequest(
       await db.runTransaction(async (transaction) => {
         const currentSnapshot = await transaction.get(docRef)
         const current = currentSnapshot.data()
+        if (!currentSnapshot.updateTime?.isEqual(snap.updateTime)) {
+          throw Object.assign(new Error('The report changed. Refresh it before regenerating.'), { status: 409 })
+        }
         if (
-          ['processing', 'regenerating', 'pending'].includes(current.status)
+          ['processing', 'regenerating', 'pending', 'deleting', 'draft'].includes(current.status)
+          || current.activeGenerationId
           || ['preparing', 'restoring', 'generating'].includes(current.regenerationPhase)
         ) {
           const conflict = new Error('This report is already being generated.')
@@ -182,35 +199,59 @@ export const regenerateReport = onRequest(
       return res.status(error.status ?? 409).json({ error: error.message })
     }
 
-    async function markRegenerationFailed(message) {
-      const timestamp = firebaseAdmin.firestore.FieldValue.serverTimestamp()
-      const batch = db.batch()
-      batch.update(docRef, {
-        regenerationPhase: 'failed',
-        regenerationError: message,
-        regenerationFinishedAt: timestamp,
-        regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRunId: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRecipients: firebaseAdmin.firestore.FieldValue.delete(),
-      })
-      batch.set(docRef.collection('activity').doc(), {
-        kind: 'lifecycle',
-        type: 'report.regeneration_failed',
-        label: 'Regeneration failed',
-        actor: activityActor,
-        regenerationRunId,
-        error: message,
-        createdAt: timestamp,
-      })
-      await batch.commit().catch((error) => {
-        console.error('Could not persist regeneration failure state:', error)
+    async function updatePreparation(changes) {
+      await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(docRef)).data()
+        if (regenerationRequestState(current, run) !== 'preparing') {
+          throw Object.assign(new Error('This regeneration is no longer active.'), { status: 409 })
+        }
+        transaction.update(docRef, changes)
       })
     }
 
-    // Only sign objects inside the report's own folder. Even though this is an
-    // admin endpoint, that prevents a stored payload from becoming a way to
-    // mint a URL for an unrelated object in the bucket.
-    async function refreshStoredAssetUrl(asset, storagePathKey, urlKey, label) {
+    async function markRegenerationFailed(message, generatorRequested = false) {
+      const timestamp = firebaseAdmin.firestore.FieldValue.serverTimestamp()
+      const state = await db.runTransaction(async (transaction) => {
+        const current = (await transaction.get(docRef)).data()
+        const state = regenerationRequestState(current, run)
+        if (state !== 'preparing' && state !== 'unclaimed') return state
+        transaction.update(docRef, {
+          ...(state === 'unclaimed' ? { status: isPublishedReport(current) ? 'complete' : 'failed' } : {}),
+          regenerationPhase: 'failed',
+          regenerationError: message,
+          regenerationFinishedAt: timestamp,
+          regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
+          regenerationRunId: firebaseAdmin.firestore.FieldValue.delete(),
+          regenerationRecipients: firebaseAdmin.firestore.FieldValue.delete(),
+          regenerationAccessKey: firebaseAdmin.firestore.FieldValue.delete(),
+        })
+        transaction.set(docRef.collection('activity').doc(), {
+          kind: 'lifecycle',
+          type: 'report.regeneration_failed',
+          label: 'Regeneration failed',
+          actor: activityActor,
+          regenerationRunId,
+          error: message,
+          createdAt: timestamp,
+        })
+        return state
+      }).catch((error) => {
+        console.error('Could not persist regeneration failure state:', error)
+        return 'unknown'
+      })
+      // Once the generator claims the run, it owns the restored files. On
+      // ambiguous outcomes, never remove files it may still be reading.
+      if (!generatorRequested || state === 'unclaimed') {
+        await Promise.allSettled(
+          temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
+        )
+      }
+      return state
+    }
+
+    // The worker reads the report's objects through the Admin SDK. A signed
+    // URL per photo can exceed the payload limit and expire in the queue.
+    async function checkStoredAsset(asset, storagePathKey, urlKey, label) {
       const storagePath = typeof asset?.[storagePathKey] === 'string'
         ? asset[storagePathKey]
         : ''
@@ -223,29 +264,12 @@ export const regenerateReport = onRequest(
           console.warn(`regenerateReport: stored ${label} is missing: ${storagePath}`)
           return false
         }
-        const [url] = await file.getSignedUrl({
-          action: 'read',
-          expires: Date.now() + urlExpiryMs,
-        })
-        asset[urlKey] = url
+        delete asset[urlKey]
         return true
       } catch (error) {
-        console.warn(`regenerateReport: could not sign stored ${label}:`, error.message)
+        console.warn(`regenerateReport: could not check stored ${label}:`, error.message)
         return false
       }
-    }
-
-    async function runConcurrent(tasks, limit = 10) {
-      const results = []
-      let index = 0
-      async function worker() {
-        while (index < tasks.length) {
-          const taskIndex = index++
-          results[taskIndex] = await tasks[taskIndex]()
-        }
-      }
-      await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker))
-      return results
     }
 
     const photoAssets = []
@@ -330,7 +354,15 @@ export const regenerateReport = onRequest(
       ? data.photosStoragePath
       : `${storagePrefix}photos.zip`
     const zipFile = bucket.file(zipStoragePath)
-    const [zipExists] = await zipFile.exists()
+    let zipExists
+    try {
+      [zipExists] = await zipFile.exists()
+    } catch (error) {
+      console.error('Could not check the original photo archive:', error.message)
+      const message = 'Regeneration stopped because the photo archive could not be checked.'
+      await markRegenerationFailed(message)
+      return res.status(503).json({ error: message })
+    }
     // A completed report deliberately removes its individual photos after the
     // retained archive is published. When that archive exists, checking every
     // old photo path adds minutes of guaranteed misses to large regenerations.
@@ -343,12 +375,13 @@ export const regenerateReport = onRequest(
       directCheckCount: directCheckAssets.length,
     })
     const directResults = await runConcurrent(
-      directCheckAssets.map((record) => () => refreshStoredAssetUrl(
+      directCheckAssets.map((record) => () => checkStoredAsset(
         record.asset,
         record.storagePathKey,
         record.urlKey,
         record.label,
       )),
+      10,
     )
     directCheckAssets.forEach((record, index) => {
       record.available = directResults[index] === true
@@ -388,20 +421,27 @@ export const regenerateReport = onRequest(
       }
       const restoredRecords = new Set()
       let restoredImageBytes = 0
-      await docRef.update({
-        regenerationPhase: 'restoring',
-        regenerationProgress: { completed: 0, total: missingPhotos.length },
-      })
-      logStage('archive.restore.started', {
-        missingPhotoCount: missingPhotos.length,
-        zipStoragePath,
-      })
       try {
+        await updatePreparation({
+          regenerationPhase: 'restoring',
+          regenerationProgress: { completed: 0, total: missingPhotos.length },
+        })
+        logStage('archive.restore.started', {
+          missingPhotoCount: missingPhotos.length,
+          zipStoragePath,
+        })
         const zipSource = zipFile.createReadStream()
         // Google Cloud Storage's retrying PassThrough already owns several
         // listeners; unzipper legitimately adds more for this one stream.
         zipSource.setMaxListeners(Math.max(zipSource.getMaxListeners(), 20))
-        const archive = zipSource.pipe(unzipper.Parse({ forceStream: true }))
+        const archive = unzipper.Parse({ forceStream: true })
+        // A failed upstream read must also end a partially extracted image,
+        // otherwise the inner pipeline can wait forever for the next bytes.
+        const extraction = new AbortController()
+        archive.on('error', error => extraction.abort(error))
+        zipSource.on('error', error => archive.destroy(error))
+        archive.on('close', () => zipSource.destroy())
+        zipSource.pipe(archive)
         for await (const entry of archive) {
           if (entry.type === 'Directory') {
             entry.autodrain()
@@ -438,18 +478,15 @@ export const regenerateReport = onRequest(
             entry,
             sizeGuard,
             file.createWriteStream({ resumable: false, metadata: { contentType } }),
+            { signal: extraction.signal },
           )
-          const [url] = await file.getSignedUrl({
-            action: 'read',
-            expires: Date.now() + urlExpiryMs,
-          })
-          record.archiveFilename = filename
           record.asset.storagePath = storagePath
-          record.asset.url = url
+          record.asset.fileSize = currentImageBytes
+          delete record.asset.url
           record.available = true
           restoredRecords.add(record)
           if (restoredRecords.size % 25 === 0 || restoredRecords.size === missingPhotos.length) {
-            await docRef.update({
+            await updatePreparation({
               regenerationProgress: {
                 completed: restoredRecords.size,
                 total: missingPhotos.length,
@@ -464,9 +501,6 @@ export const regenerateReport = onRequest(
         }
       } catch (error) {
         console.error(`regenerateReport: could not read ${zipStoragePath}:`, error.message)
-        await Promise.allSettled(
-          temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
-        )
         await markRegenerationFailed(`The original photo archive could not be restored: ${error.message}`)
         return res.status(409).json({
           error: 'Regeneration stopped because the original photo archive could not be restored.',
@@ -481,9 +515,6 @@ export const regenerateReport = onRequest(
 
       const unrestorablePhotos = missingPhotos.filter((record) => !record.available)
       if (unrestorablePhotos.length) {
-        await Promise.allSettled(
-          temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
-        )
         await markRegenerationFailed(`The photo archive is missing ${unrestorablePhotos.length} expected photo(s).`)
         return res.status(409).json({
           error: 'Regeneration stopped because the photo archive is incomplete.',
@@ -499,28 +530,16 @@ export const regenerateReport = onRequest(
       temporaryPhotoCount: temporaryStoragePaths.length,
     })
 
-    const regenerationAccessKey = `${randomUUID().replaceAll('-', '')}${randomUUID().replaceAll('-', '')}`
     try {
-      await db.runTransaction(async (transaction) => {
-        const currentSnapshot = await transaction.get(docRef)
-        const current = currentSnapshot.data()
-        if (['processing', 'regenerating', 'pending'].includes(current.status)) {
-          const conflict = new Error('This report is already being generated.')
-          conflict.status = 409
-          throw conflict
-        }
-        transaction.update(docRef, {
-          status: 'regenerating',
-          regenStartedAt: new Date().toISOString(),
-          regenerationAccessKey,
-          regenerationError: firebaseAdmin.firestore.FieldValue.delete(),
-          error: firebaseAdmin.firestore.FieldValue.delete(),
-        })
+      await updatePreparation({
+        status: 'regenerating',
+        regenStartedAt: new Date().toISOString(),
+        regenerationAccessKey,
+        regenerationPhase: 'generating',
+        regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
+        error: firebaseAdmin.firestore.FieldValue.delete(),
       })
     } catch (error) {
-      await Promise.allSettled(
-        temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
-      )
       await markRegenerationFailed(error.message)
       return res.status(error.status ?? 409).json({ error: error.message })
     }
@@ -533,10 +552,6 @@ export const regenerateReport = onRequest(
     payload.regenerationRecipients = recipients
 
     try {
-      await docRef.update({
-        regenerationPhase: 'generating',
-        regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
-      })
       logStage('generation.started', {
         temporaryPhotoCount: temporaryStoragePaths.length,
       })
@@ -544,9 +559,23 @@ export const regenerateReport = onRequest(
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(360_000),
+        signal: AbortSignal.timeout(SUBMISSION_TIMEOUT_MS),
       })
 
+      if (resp.status === 202) {
+        // A queued worker still needs the restored files. Forward only the
+        // acknowledgement and public progress, keeping run credentials private.
+        const accepted = await resp.json().catch(() => null)
+        return res.status(202).json({
+          processing: true,
+          ...(accepted?.submissionAccepted === true ? {
+            submissionAccepted: true,
+            status: 'processing',
+            generationProgress: accepted.generationProgress ?? null,
+          } : {}),
+          message: 'Check report activity for the latest status.',
+        })
+      }
       if (!resp.ok) {
         const err = await resp.json().catch(() => ({}))
         throw new Error(err.details ?? err.error ?? `HTTP ${resp.status}`)
@@ -554,30 +583,21 @@ export const regenerateReport = onRequest(
 
       logStage('generation.finished', { status: resp.status })
 
-      await Promise.allSettled(
-        temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
-      )
       return res.status(200).json({
         success: true,
         message: 'Regeneration complete.',
       })
     } catch (err) {
-      logStage('generation.failed', { error: err.message })
-      await Promise.allSettled(
-        temporaryStoragePaths.map((storagePath) => bucket.file(storagePath).delete({ ignoreNotFound: true })),
-      )
-      await docRef.update({
-        status: data.status === 'complete' ? 'complete' : 'failed',
-        regenerationError: `Regeneration failed: ${err.message}`,
-        regenerationPhase: 'failed',
-        regenerationFinishedAt: firebaseAdmin.firestore.FieldValue.serverTimestamp(),
-        regenerationProgress: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRunId: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationRecipients: firebaseAdmin.firestore.FieldValue.delete(),
-        regenerationAccessKey: firebaseAdmin.firestore.FieldValue.delete(),
-      }).catch(() => {})
+      const state = await markRegenerationFailed(err.message, true)
+      logStage('generation.request_failed', { error: err.message, state })
+      if (state === 'published') {
+        return res.status(200).json({ success: true, message: 'Regeneration complete.' })
+      }
+      if (state === 'processing' || state === 'unknown') {
+        return res.status(202).json({ processing: true, message: 'Check report activity for the latest status.' })
+      }
       return res.status(500).json({
-        error: 'Failed to start report generation',
+        error: 'Report regeneration could not be confirmed',
         details: err.message,
       })
     }

@@ -250,6 +250,9 @@
                                             <p class="truncate text-base font-bold text-white">
                                                 {{ sub.propertyAddress || 'Unknown Property' }}
                                             </p>
+                                            <p v-if="sub.generationSummary" class="mt-1 text-xs leading-5 text-amber-200">
+                                                {{ sub.generationSummary.list }}
+                                            </p>
 
                                             <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-slate-500">
                                                 <span v-if="sub.inspectorName" class="inline-flex items-center gap-1.5">
@@ -271,7 +274,7 @@
                                     <!-- Actions -->
                                     <div class="flex flex-wrap items-center gap-2 lg:justify-end">
                                         <button
-                                            v-if="['draft', 'failed'].includes(sub.status) && sub.draftAccessKey"
+                                            v-if="canCopyRecoveryLink(sub)"
                                             type="button"
                                             @click="copyDraftRecoveryLink(sub)"
                                             class="inline-flex items-center gap-1.5 rounded-full border border-sky-400/25 bg-sky-400/10 px-3 py-1.5 text-xs font-semibold text-sky-200 transition hover:border-sky-300/50 hover:bg-sky-400/15"
@@ -322,7 +325,7 @@
                                         >
                                             <Loader2
                                                 v-if="resendingId === sub.id || regenId === sub.id || ['preparing', 'restoring', 'generating'].includes(sub.regenerationPhase)"
-                                                class="h-3.5 w-3.5 animate-spin"
+                                                class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
                                             />
                                             <Activity v-else class="h-3.5 w-3.5" />
                                             {{ regenId === sub.id || ['preparing', 'restoring', 'generating'].includes(sub.regenerationPhase) ? 'Regenerating…' : resendingId === sub.id ? 'Sending…' : 'Details' }}
@@ -343,17 +346,21 @@
                                 <div v-if="sub.regenerationError" class="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
                                     <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
                                     <div class="min-w-0 text-xs leading-5 text-amber-100">
-                                        <p class="font-bold">Regeneration did not complete; the previous report is still active.</p>
+                                        <p class="font-bold">Regeneration did not complete.<span v-if="sub.pdfUrl"> The previous report is still available.</span></p>
                                         <p>{{ sub.regenerationError }}</p>
                                     </div>
                                 </div>
 
                                 <div v-if="sub.generationDeadlineWarning" class="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
-                                    <Loader2 class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin text-amber-300" />
+                                    <Loader2 class="mt-0.5 h-3.5 w-3.5 shrink-0 animate-spin motion-reduce:animate-none text-amber-300" />
                                     <p class="text-xs leading-5 text-amber-100">{{ sub.generationDeadlineWarning }}</p>
                                 </div>
 
-                                <div v-if="sub.emailFailures?.length" class="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
+                                <div v-if="sub.emailDeliveryUnconfirmed && sub.status === 'complete'" class="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
+                                    <MailWarning class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
+                                    <p class="text-xs leading-5 text-amber-100">{{ deliveryWarning }}</p>
+                                </div>
+                                <div v-else-if="sub.emailFailures?.length" class="mt-3 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
                                     <MailWarning class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
                                     <div class="min-w-0 text-xs leading-5 text-amber-100">
                                         <p class="font-bold">Report generated, but some email delivery failed.</p>
@@ -634,10 +641,12 @@
                 leave-to-class="opacity-0"
             >
                 <div v-if="reportDetailsModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-3 backdrop-blur-sm sm:p-6" @click.self="closeReportDetails">
-                    <div class="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-[2rem] border border-white/10 bg-[#0f1e30] shadow-2xl shadow-black/50">
+                    <div ref="detailsDialog" role="dialog" aria-modal="true" aria-label="Report details" tabindex="-1"
+                        :inert="Boolean(regenModal)" @keydown.esc.stop="closeReportDetails"
+                        class="flex max-h-[92vh] w-full max-w-5xl flex-col overflow-hidden rounded-[2rem] border border-white/10 bg-[#0f1e30] shadow-2xl shadow-black/50">
                         <div class="flex items-start justify-between gap-4 border-b border-white/10 px-5 py-4 sm:px-6">
                             <div class="flex min-w-0 items-center gap-3">
-                                <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-violet-400/20 bg-violet-400/10">
+                                <div class="hidden h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-violet-400/20 bg-violet-400/10 sm:flex">
                                     <Activity class="h-5 w-5 text-violet-300" />
                                 </div>
                                 <div class="min-w-0">
@@ -652,7 +661,7 @@
                                     :disabled="activityLoading || activityRefreshing"
                                     class="inline-flex items-center gap-1.5 rounded-full border border-white/10 px-3 py-1.5 text-xs font-semibold text-slate-400 transition hover:border-white/20 hover:text-white disabled:opacity-50"
                                 >
-                                    <RefreshCw class="h-3.5 w-3.5" :class="activityRefreshing ? 'animate-spin' : ''" />
+                                    <RefreshCw class="h-3.5 w-3.5" :class="activityRefreshing ? 'animate-spin motion-reduce:animate-none' : ''" />
                                     Refresh
                                 </button>
                                 <button
@@ -686,25 +695,33 @@
                                 </div>
                             </div>
 
-                            <div
-                                v-if="reportOperationActive"
-                                class="mb-5 flex items-start gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/10 p-4"
-                            >
-                                <Loader2 class="mt-0.5 h-4 w-4 shrink-0 animate-spin text-amber-300" />
-                                <div class="min-w-0">
-                                    <p class="text-sm font-bold text-amber-100">{{ reportOperationLabel }}</p>
-                                    <p v-if="reportDetailsModal.report.regenerationProgress?.total" class="mt-1 text-xs text-amber-200/75">
-                                        Restored {{ reportDetailsModal.report.regenerationProgress.completed }} of {{ reportDetailsModal.report.regenerationProgress.total }} photos
-                                    </p>
-                                    <p v-else class="mt-1 text-xs text-amber-200/75">This modal will update automatically while the operation runs.</p>
+                            <div ref="operationNotice" role="status" aria-live="polite" tabindex="-1" class="scroll-m-5">
+                                <div
+                                    v-if="reportOperationActive"
+                                    class="mb-5 flex items-start gap-3 rounded-2xl border border-amber-400/25 bg-amber-400/10 p-4"
+                                >
+                                    <Loader2 class="mt-0.5 h-4 w-4 shrink-0 animate-spin motion-reduce:animate-none text-amber-300" />
+                                    <div class="min-w-0">
+                                        <p class="text-sm font-bold text-amber-100">{{ reportOperationLabel }}</p>
+                                        <p v-if="reportDetailsModal.report.generationSummary" class="mt-1 text-xs leading-5 text-amber-200">
+                                            {{ reportDetailsModal.report.generationSummary.details }}
+                                        </p>
+                                        <p v-else-if="reportDetailsModal.report.regenerationProgress?.total" class="mt-1 text-xs text-amber-200/75">
+                                            Restored {{ reportDetailsModal.report.regenerationProgress.completed }} of {{ reportDetailsModal.report.regenerationProgress.total }} photos
+                                        </p>
+                                        <p v-else class="mt-1 text-xs text-amber-200/75">This window updates automatically. You can close it and reopen Details to check progress.</p>
+                                    </div>
                                 </div>
-                            </div>
 
-                            <div v-if="activityNotice" class="mb-5 rounded-2xl border border-teal-400/20 bg-teal-400/10 px-4 py-3 text-xs text-teal-100">
-                                {{ activityNotice }}
-                            </div>
-                            <div v-if="reportDetailsError" class="mb-5 rounded-2xl border border-red-400/20 bg-red-500/10 px-4 py-3 text-xs text-red-200">
-                                {{ reportDetailsError }}
+                                <div v-if="activityNotice" class="mb-5 rounded-2xl border border-teal-400/20 bg-teal-400/10 px-4 py-3 text-xs text-teal-100">
+                                    {{ activityNotice }}
+                                </div>
+                                <div v-if="reportDetailsError" class="mb-5 rounded-2xl border border-red-400/20 bg-red-500/10 px-4 py-3 text-xs text-red-200">
+                                    {{ reportDetailsError }}
+                                </div>
+                                <p v-if="reportDetailsModal.report.emailDeliveryUnconfirmed && !reportOperationActive" class="mb-5 rounded-2xl border border-amber-400/25 bg-amber-400/10 p-4 text-sm text-amber-100">
+                                    {{ deliveryWarning }}
+                                </p>
                             </div>
 
                             <div class="grid gap-5 lg:grid-cols-[minmax(0,1.35fr)_minmax(280px,0.65fr)]">
@@ -718,7 +735,7 @@
                                     </div>
 
                                     <div v-if="activityLoading" class="flex items-center justify-center gap-2 py-16 text-sm text-slate-500">
-                                        <Loader2 class="h-4 w-4 animate-spin text-violet-300" />
+                                        <Loader2 class="h-4 w-4 animate-spin motion-reduce:animate-none text-violet-300" />
                                         Loading history…
                                     </div>
                                     <div v-else-if="!reportActivity.length" class="py-12 text-center text-sm text-slate-500">
@@ -807,7 +824,7 @@
                                                 :disabled="!reportDetailsModal.report.canRegenerate || regenId === reportDetailsModal.report.id || reportOperationActive || resendLoading || !recipientEmails.length"
                                                 class="inline-flex items-center justify-center gap-2 rounded-full border border-violet-400/35 bg-violet-500/20 px-3 py-2.5 text-xs font-bold text-violet-100 transition hover:bg-violet-500/30 disabled:cursor-not-allowed disabled:opacity-40"
                                             >
-                                                <Loader2 v-if="regenId === reportDetailsModal.report.id || reportOperationActive" class="h-3.5 w-3.5 animate-spin" />
+                                                <Loader2 v-if="regenId === reportDetailsModal.report.id || reportOperationActive" class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
                                                 <RotateCcw v-else class="h-3.5 w-3.5" />
                                                 {{ regenId === reportDetailsModal.report.id || reportOperationActive ? 'Regenerating…' : 'Regenerate' }}
                                             </button>
@@ -915,7 +932,8 @@
                 leave-from-class="opacity-100"
                 leave-to-class="opacity-0"
             >
-                <div v-if="regenModal" class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" @click.self="regenModal = null">
+                <div v-if="regenModal" ref="regenDialog" role="dialog" aria-modal="true" aria-label="Regenerate report" tabindex="-1"
+                    class="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-4 backdrop-blur-sm" @click.self="regenModal = null" @keydown.esc.stop="regenModal = null">
                     <div class="w-full max-w-md rounded-[2rem] border border-white/10 bg-[#0f1e30] p-6 shadow-2xl shadow-black/40">
                         <div class="mb-4 flex items-center gap-3">
                             <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-violet-400/20 bg-violet-400/10">
@@ -938,7 +956,7 @@
                         <div class="mb-4 flex items-start gap-2 rounded-2xl border border-amber-400/20 bg-amber-400/10 px-3 py-2.5">
                             <AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-300" />
                             <p class="text-xs leading-5 text-amber-200">
-                                This will <strong>overwrite the existing PDF</strong>, unpack the report package back into storage, re-run the full report pipeline, and send it to the {{ regenModal.selectedRecipients.length }} selected recipient{{ regenModal.selectedRecipients.length === 1 ? '' : 's' }}.
+                                This will replace the current report with a new PDF and photo package and email the {{ regenModal.selectedRecipients.length }} selected recipient{{ regenModal.selectedRecipients.length === 1 ? '' : 's' }}.
                             </p>
                         </div>
 
@@ -971,7 +989,7 @@
 
 
 <script setup>
-import { ref, computed, onMounted, onUnmounted, defineComponent, h, watch } from 'vue'
+import { ref, computed, nextTick, onMounted, onUnmounted, defineComponent, h, watch } from 'vue'
 import { collection, query, orderBy, limit, startAfter, getDocs } from 'firebase/firestore'
 import { auth, firestore } from '@/firebase'
 import * as XLSX from 'xlsx'
@@ -983,6 +1001,11 @@ import { useSdaPriceStore } from '@/features/everhomes/stores/useSdaPriceStore'
 import { useMainStore } from '@/shared/stores/useMainStore'
 import { extractSdaPricingData } from '@/features/everhomes/utils/sdaPriceExtractor'
 import { addReportRecipients } from '@/features/everhomes/utils/reportRecipients'
+import { canCopyRecoveryLink, regenerationResult, reportIsActive } from '@/features/everhomes/utils/reportProgress'
+import { acceptedReportProgress, packagedPhotoCount, reportProgressDisplay } from '@/features/everhomes/utils/reportSubmission'
+import { reportStatus, REGENERATION_TIMEOUT_SECONDS } from '../../../../../functions/everhomes/reportGeneration.mjs'
+import { submissionProgress } from '../../../../../functions/everhomes/reportTasks.mjs'
+import { isolateModalBackground } from '@/features/daily/utils/modalIsolation'
 
 import {
     ShieldCheck, RefreshCw, Loader2, Inbox, Database, DatabaseZap, Upload,
@@ -1053,6 +1076,19 @@ const submissionsError = ref('')
 const SUBMISSIONS_PAGE_SIZE = 10
 const visibleSubmissionCount = ref(SUBMISSIONS_PAGE_SIZE)
 
+function generationSummary(report) {
+    const progress = acceptedReportProgress(report)
+    if (!progress) return null
+    const { phase, estimate, finish } = reportProgressDisplay(progress, progress.checkedAt)
+    const photos = packagedPhotoCount(progress)
+    // The list is a snapshot. Only Details polls and refreshes the time left.
+    return {
+        phase,
+        list: [phase, photos, finish].filter(Boolean).join(' · '),
+        details: [photos, estimate, finish].filter(Boolean).join(' · '),
+    }
+}
+
 async function loadSubmissions() {
     loading.value = true
     submissionsError.value = ''
@@ -1076,8 +1112,15 @@ async function loadSubmissions() {
             loadCollection('handovers'),
         ])
 
-        const inspections = inspSnap.map(d => ({ id: d.id, collection: 'inspections', ...d.data() }))
-        const handovers   = handSnap.map(d => ({ id: d.id, collection: 'handovers',   ...d.data() }))
+        const asSubmission = (doc, collection) => {
+            const data = doc.data()
+            return {
+                id: doc.id, collection, ...data, status: reportStatus(data),
+                generationSummary: generationSummary({ status: data.status, ...submissionProgress(data) }),
+            }
+        }
+        const inspections = inspSnap.map(d => asSubmission(d, 'inspections'))
+        const handovers   = handSnap.map(d => asSubmission(d, 'handovers'))
 
         allSubmissions.value = [...inspections, ...handovers].sort((a, b) => {
             const ta = a.draftUpdatedAt?.toMillis?.() ?? a.createdAt?.toMillis?.() ?? 0
@@ -1183,6 +1226,17 @@ const StatusBadge = defineComponent({
 
 // ─── Report activity and delivery controls ──────────────────────────────────
 const reportDetailsModal = ref(null)
+const detailsDialog = ref(null)
+const regenDialog = ref(null)
+const operationNotice = ref(null)
+const deliveryWarning = 'The report is ready, but email delivery is unconfirmed. Check with the recipients before resending.'
+let restoreDetailsBackground
+let detailsTrigger
+let regenTrigger
+watch(regenDialog, dialog => {
+    if (dialog) dialog.focus()
+    else if (!reportOperationActive.value) regenTrigger?.focus()
+}, { flush: 'post' })
 const reportActivity = ref([])
 const activityLoading = ref(false)
 const activityRefreshing = ref(false)
@@ -1196,29 +1250,20 @@ const resendLoading = ref(false)
 const resendingId = ref(null)
 let activityPollTimer = null
 
-const ACTIVE_REGENERATION_PHASES = new Set(['preparing', 'restoring', 'generating'])
-const ACTIVE_REPORT_STATUSES = new Set(['pending', 'processing', 'regenerating'])
-
 const reportOperationActive = computed(() => {
-    const report = reportDetailsModal.value?.report
-    return Boolean(
-        report
-        && (
-            ACTIVE_REGENERATION_PHASES.has(report.regenerationPhase)
-            || ACTIVE_REPORT_STATUSES.has(report.status)
-            || regenId.value === report.id
-        )
-    )
+    const modal = reportDetailsModal.value
+    return Boolean(modal && (reportIsActive(modal.report) || regenId.value === modal.report.id || modal.regeneration?.checking))
 })
 
 const reportOperationLabel = computed(() => {
     const report = reportDetailsModal.value?.report
     if (!report) return 'Working…'
+    if (report.generationSummary) return report.generationSummary.phase
     if (report.regenerationPhase === 'preparing') return 'Preparing report regeneration…'
     if (report.regenerationPhase === 'restoring') return 'Restoring the report photos…'
     if (report.regenerationPhase === 'generating') return 'Generating the PDF and sending emails…'
     if (report.status === 'pending' || report.status === 'processing') return 'Generating the report…'
-    return 'Regenerating the report…'
+    return reportDetailsModal.value.regeneration?.checking ? 'Checking regeneration status…' : 'Starting regeneration…'
 })
 
 function reportSummary(submission) {
@@ -1226,6 +1271,8 @@ function reportSummary(submission) {
         id: submission.id,
         collection: submission.collection,
         status: submission.status ?? 'unknown',
+        emailDeliveryUnconfirmed: submission.emailDeliveryUnconfirmed === true,
+        generationSummary: submission.generationSummary,
         regenerationPhase: submission.regenerationPhase ?? null,
         regenerationProgress: submission.regenerationProgress ?? null,
         propertyAddress: submission.propertyAddress ?? '',
@@ -1244,18 +1291,43 @@ function clearActivityPoll() {
     activityPollTimer = null
 }
 
+function updateRegenerationNotice(modal) {
+    const attempt = modal.regeneration
+    if (!attempt) return
+    const outcome = regenerationResult(modal.report, attempt.previousPdfUrl)
+    if (outcome === 'processing') {
+        attempt.wasActive = true
+        activityNotice.value = ''
+        return
+    }
+    // The history request might have started just before the regeneration.
+    if (regenId.value === modal.report.id && outcome !== 'complete' && !attempt.wasActive) return
+    if (outcome === 'unconfirmed' && !attempt.failure && ++attempt.checks < 3) return
+    activityNotice.value = ''
+    if (outcome === 'complete') {
+        activityNotice.value = 'Report regenerated. Check the activity history for email delivery.'
+    } else if (outcome === 'failed' || attempt.failure) {
+        reportDetailsError.value = modal.report.regenerationError || attempt.failure || 'Regeneration failed. Check the activity history for details.'
+    } else {
+        activityNotice.value = 'Regeneration is unconfirmed. Refresh the activity history before trying again.'
+    }
+    if (regenId.value === modal.report.id) regenId.value = null
+    modal.regeneration = null
+}
+
 function scheduleActivityPoll() {
     clearActivityPoll()
     if (!reportDetailsModal.value || !reportOperationActive.value) return
-    activityPollTimer = setTimeout(async () => {
-        await loadReportActivity(false)
-        scheduleActivityPoll()
-    }, 5_000)
+    const delay = document.hidden ? 60_000 : 15_000
+    activityPollTimer = setTimeout(() => loadReportActivity(false), delay)
 }
 
 async function openReportDetails(submission) {
     clearActivityPoll()
-    reportDetailsModal.value = { submission, report: reportSummary(submission) }
+    detailsTrigger = document.activeElement
+    reportDetailsModal.value = { submission, report: reportSummary(submission), regeneration: null }
+    activityLoading.value = false
+    activityRefreshing.value = false
     reportActivity.value = []
     recipientInput.value = ''
     recipientInputError.value = ''
@@ -1263,11 +1335,19 @@ async function openReportDetails(submission) {
     recipientsInitialised.value = false
     reportDetailsError.value = ''
     activityNotice.value = ''
+    await nextTick()
+    if (!detailsDialog.value) return
+    detailsDialog.value.focus()
+    restoreDetailsBackground = isolateModalBackground(document.body, detailsDialog.value)
     await loadReportActivity(true)
 }
 
 function closeReportDetails() {
     clearActivityPoll()
+    restoreDetailsBackground?.()
+    restoreDetailsBackground = null
+    detailsTrigger?.focus({ preventScroll: true })
+    detailsTrigger = null
     reportDetailsModal.value = null
     reportActivity.value = []
     reportDetailsError.value = ''
@@ -1280,7 +1360,11 @@ function closeReportDetails() {
 
 async function loadReportActivity(refreshProviderStatuses = false) {
     const modal = reportDetailsModal.value
-    if (!modal || activityLoading.value || activityRefreshing.value) return
+    if (!modal) return
+    if (activityLoading.value || activityRefreshing.value) {
+        if (refreshProviderStatuses) modal.refreshQueued = true
+        return
+    }
     const initialLoad = reportActivity.value.length === 0
     if (initialLoad) activityLoading.value = true
     else activityRefreshing.value = true
@@ -1298,7 +1382,12 @@ async function loadReportActivity(refreshProviderStatuses = false) {
         const body = await res.json().catch(() => ({}))
         if (!res.ok) throw new Error(body.error ?? `HTTP ${res.status}`)
         if (reportDetailsModal.value !== modal) return
-        modal.report = { ...modal.report, ...body.report }
+        const updated = { ...modal.submission, ...body.report }
+        modal.report = {
+            ...modal.report, ...body.report, status: reportStatus(updated),
+            generationSummary: generationSummary(body.report),
+        }
+        updateRegenerationNotice(modal)
         reportActivity.value = Array.isArray(body.events) ? body.events : []
         if (!recipientsInitialised.value) {
             const previous = Array.isArray(body.report.previousRecipients)
@@ -1311,15 +1400,23 @@ async function loadReportActivity(refreshProviderStatuses = false) {
         const submission = allSubmissions.value.find(candidate => (
             candidate.id === body.report.id && candidate.collection === body.report.collection
         ))
-        if (submission) Object.assign(submission, body.report)
+        if (submission) Object.assign(submission, body.report, {
+            status: modal.report.status,
+            generationSummary: modal.report.generationSummary,
+        })
     } catch (error) {
         if (reportDetailsModal.value === modal) {
             reportDetailsError.value = `Could not load report history: ${error.message}`
         }
     } finally {
-        activityLoading.value = false
-        activityRefreshing.value = false
-        if (reportDetailsModal.value === modal) scheduleActivityPoll()
+        if (reportDetailsModal.value === modal) {
+            activityLoading.value = false
+            activityRefreshing.value = false
+            if (modal.refreshQueued) {
+                modal.refreshQueued = false
+                void loadReportActivity(true)
+            } else scheduleActivityPoll()
+        }
     }
 }
 
@@ -1362,7 +1459,7 @@ function removeRecipient(email) {
 
 async function sendReportEmails({ recipients }) {
     const modal = reportDetailsModal.value
-    if (!modal) return
+    if (!modal || reportOperationActive.value || resendLoading.value) return
     resendLoading.value = true
     resendingId.value = modal.report.id
     reportDetailsError.value = ''
@@ -1494,9 +1591,9 @@ async function confirmDelete() {
 // ─── Regenerate ───────────────────────────────────────────────────────────────
 const regenModal   = ref(null)
 const regenId      = ref(null)
-const regenSuccess = ref(null)
 
 function triggerRegen(sub, recipients) {
+    regenTrigger = document.activeElement
     if (!commitRecipientInput()) return
     const selectedRecipients = Array.isArray(recipients) ? [...recipients] : [...recipientEmails.value]
     if (!selectedRecipients.length) return
@@ -1507,41 +1604,48 @@ async function confirmRegen() {
     const sub = regenModal.value
     if (!sub) return
     regenModal.value = null
+    const modal = reportDetailsModal.value
+    if (!modal || modal.report.id !== sub.id || reportOperationActive.value) return
     regenId.value = sub.id
-    activityNotice.value = 'Regeneration started. Progress will update here automatically.'
+    modal.regeneration = { previousPdfUrl: modal.report.pdfUrl, checks: 0, checking: false }
+    const attempt = modal.regeneration
+    activityNotice.value = ''
     reportDetailsError.value = ''
-    if (reportDetailsModal.value?.report.id === sub.id) {
-        reportDetailsModal.value.report.regenerationPhase = 'preparing'
-        reportDetailsModal.value.report.regenerationProgress = null
-        scheduleActivityPoll()
-    }
+    scheduleActivityPoll()
+    await nextTick()
+    operationNotice.value?.focus({ preventScroll: true })
+    operationNotice.value?.scrollIntoView({ block: 'nearest' })
 
+    let requestStarted = false
     try {
+        const headers = await adminRequestHeaders()
+        requestStarted = true
         const res = await fetchWithTimeout(`${FUNCTIONS_URL}/regenerateReport`, {
             method: 'POST',
-            headers: await adminRequestHeaders(),
+            headers,
             body: JSON.stringify({
                 collection: sub.collection,
                 docId: sub.id,
                 recipients: sub.selectedRecipients,
             }),
-        }, 910_000)
+        }, (REGENERATION_TIMEOUT_SECONDS + 10) * 1000)
         const body = await res.json().catch(() => ({}))
-        if (!res.ok) throw new Error(body.details ?? body.error ?? `HTTP ${res.status}`)
-        regenSuccess.value = sub.id
-        activityNotice.value = 'Report regenerated and the email attempts have finished.'
-        await loadReportActivity(true)
-        await loadSubmissions()
-        setTimeout(() => { if (regenSuccess.value === sub.id) regenSuccess.value = null }, 6000)
-    } catch (err) {
-        if (reportDetailsModal.value?.report.id === sub.id) {
-            reportDetailsError.value = `Regeneration failed: ${err.message}`
-            await loadReportActivity(true)
-        } else {
-            alert(`Regeneration failed: ${err.message}`)
+        if (!res.ok && ![408, 502, 503, 504].includes(res.status)) {
+            attempt.failure = body.details ?? body.error ?? `Regeneration failed (HTTP ${res.status}).`
         }
-    } finally {
-        regenId.value = null
+    } catch (error) {
+        // The request may time out while the generator is still running.
+        if (!requestStarted) attempt.failure = error.message
+    }
+    if (modal.regeneration !== attempt) return
+    if (regenId.value === sub.id) regenId.value = null
+    // A 202 or a lost response cannot confirm delivery. Read the current
+    // generation even after a 200 so an old request cannot announce success.
+    if (reportDetailsModal.value === modal) {
+        attempt.checking = !attempt.failure
+        await loadReportActivity(true)
+    } else {
+        await loadSubmissions()
     }
 }
 
@@ -1633,5 +1737,5 @@ onMounted(async () => {
     if (!sdaStore.hasData) sdaStore.fetchData()
 })
 
-onUnmounted(clearActivityPoll)
+onUnmounted(closeReportDetails)
 </script>

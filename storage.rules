@@ -24,8 +24,14 @@ service firebase.storage {
     }
 
     function isMutableDraft(collection, reportId) {
-      let status = firestore.get(/databases/(default)/documents/$(collection)/$(reportId)).data.status;
-      return status == 'draft' || status == 'pending' || status == 'failed';
+      // Match canSubmitDraft. Regeneration can start while the previous
+      // status is still failed, and a late failure can mask a published PDF.
+      let report = firestore.get(/databases/(default)/documents/$(collection)/$(reportId)).data;
+      return report.status in ['draft', 'pending', 'failed']
+        && report.get('activeGenerationId', null) in [null, '']
+        && report.get('regenerationRunId', null) in [null, '']
+        && (report.get('pdfUrl', null) in [null, '']
+          || (report.get('completedAt', null) == null && report.get('generationId', null) in [null, '']));
     }
 
     // ============================
