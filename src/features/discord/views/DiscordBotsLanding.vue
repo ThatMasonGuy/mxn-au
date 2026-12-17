@@ -256,7 +256,7 @@ const activeBots = ref([
             { text: 'Auto-translate Channels', class: 'bg-teal-500/20 text-teal-300 border-teal-500/30' }
         ],
         inviteUrl: '/translate/bot',
-        docsUrl: '/translate/bot/legal',
+        docsUrl: '/translate/legal',
         issuesUrl: 'https://github.com/ThatMasonGuy/MXNTranslate/issues'
     }
 ])

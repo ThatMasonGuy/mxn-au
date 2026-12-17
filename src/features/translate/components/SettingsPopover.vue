@@ -21,7 +21,7 @@
         <div class="key-input"><input id="translation-api-key" v-model="store.apiKey" :type="store.showApiKey ? 'text' : 'password'" placeholder="sk-…" autocomplete="off" spellcheck="false" :disabled="store.isTranslating" /><button @click="store.toggleShowApiKey()">{{ store.showApiKey ? 'Hide' : 'Show' }}</button></div>
         <button class="clear-key" @click="store.apiKey = ''" :disabled="store.isTranslating">Clear key</button>
       </details>
-      <RouterLink v-if="!main.user" to="/login" class="login-link" @click="open = false">Sign in for shared translation <ArrowRight :size="14" /></RouterLink>
+      <RouterLink v-if="!main.user" :to="{ path: '/login', query: { redirect: $route.fullPath } }" class="login-link" @click="open = false">Sign in for shared translation <ArrowRight :size="14" /></RouterLink>
     </PopoverContent>
   </Popover>
 </template>

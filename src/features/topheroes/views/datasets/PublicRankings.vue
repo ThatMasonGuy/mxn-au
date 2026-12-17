@@ -371,7 +371,7 @@
       </div>
 
       <!-- Insights CTA -->
-      <div class="bg-gradient-to-r from-purple-900/50 to-indigo-900/50 rounded-xl p-6 border border-purple-500/30 mb-6">
+      <div v-if="route.params.publishId && !isLoading && !error" class="bg-gradient-to-r from-purple-900/50 to-indigo-900/50 rounded-xl p-6 border border-purple-500/30 mb-6">
         <div class="flex flex-col md:flex-row items-center justify-between gap-4">
           <div class="flex items-center gap-4">
             <div class="w-12 h-12 rounded-xl bg-purple-500/20 flex items-center justify-center">

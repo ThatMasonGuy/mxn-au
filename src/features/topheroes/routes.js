@@ -99,6 +99,7 @@ export default [
     },
     {
         path: '/topheroes/velaris',
+        alias: ['/topheroes/velaris/members', '/topheroes/velaris/apply', '/topheroes/topheroes/velaris/apply'],
         name: 'TopHeroes - Velaris',
         component: () => import('@/features/topheroes/views/velaris/TH_VelarisHome.vue'),
         meta: {
@@ -237,21 +238,14 @@ export default [
     {
         path: '/topheroes/tools/rankings/view',
         name: 'RankingsPublic',
-        component: () => import('@/features/topheroes/views/datasets/PublicRankings.vue'),
-        meta: {
-            requiresAuth: false,
-            role: null,
-            title: 'Server Ranking',
-            drawerRanking: 2,
-            drawerVisible: true,
-            layout: 'default',
-            description: 'View published guild rankings.',
-            badge: '',
-            requiresOverlay: true,
-        },
+        redirect: '/topheroes/tools/rankings/public',
     },
     {
         path: '/topheroes/tools/rankings/public',
+        alias: [
+            '/topheroes/tools/rankings/public/undefined',
+            '/topheroes/tools/rankings/public/undefined/insights',
+        ],
         name: 'PublicRankingsIndex',
         component: () => import('@/features/topheroes/views/datasets/PublicRankingsIndex.vue'),
         meta: {

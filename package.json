@@ -89,6 +89,7 @@
     "@tailwindcss/vite": "^4.3.3",
     "@vitejs/plugin-vue": "^6.0.8",
     "autoprefixer": "^10.5.4",
+    "jsqr": "^1.4.0",
     "playwright": "^1.66.0",
     "postcss": "^8.5.25",
     "rollup-plugin-visualizer": "^7.0.1",

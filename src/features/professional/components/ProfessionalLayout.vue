@@ -1,11 +1,11 @@
 <template>
-  <div class="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden">
+  <div class="flex h-screen bg-gray-50 dark:bg-gray-900 overflow-hidden print:block print:h-auto print:overflow-visible print:bg-white">
 
     <!-- Mobile overlay -->
     <Transition name="fade">
       <div
         v-if="mobileMenuOpen"
-        class="fixed inset-0 bg-black/50 z-40 lg:hidden"
+        class="fixed inset-0 bg-black/50 z-40 lg:hidden print:hidden"
         @click="mobileMenuOpen = false"
       />
     </Transition>
@@ -13,7 +13,7 @@
     <!-- Sidebar -->
     <aside
       :class="[
-        'professional-sidebar border-r border-gray-200 dark:border-gray-700 flex flex-col h-full flex-shrink-0 z-50',
+        'professional-sidebar print:hidden border-r border-gray-200 dark:border-gray-700 flex flex-col h-full flex-shrink-0 z-50',
         'fixed lg:relative inset-y-0 left-0 w-64',
         'transform transition-transform duration-200 ease-in-out',
         mobileMenuOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0'
@@ -69,10 +69,10 @@
     </aside>
 
     <!-- Main area -->
-    <div class="flex-1 flex flex-col min-w-0">
+    <div class="flex-1 flex flex-col min-w-0 print:block">
 
       <!-- Mobile header bar -->
-      <header class="lg:hidden h-14 flex items-center gap-3 px-4 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
+      <header class="lg:hidden print:hidden h-14 flex items-center gap-3 px-4 bg-white dark:bg-gray-800 border-b border-gray-200 dark:border-gray-700 flex-shrink-0">
         <button
           class="p-1.5 -ml-1.5 rounded-lg text-gray-600 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700"
           @click="mobileMenuOpen = true"
@@ -85,7 +85,7 @@
       </header>
 
       <!-- Page content -->
-      <main class="flex-1 overflow-y-auto">
+      <main class="flex-1 overflow-y-auto print:overflow-visible">
         <slot />
       </main>
     </div>
@@ -105,7 +105,6 @@ import {
   Receipt,
   Package,
   FileText,
-  CreditCard,
   Settings,
   Briefcase,
   Menu,
@@ -131,7 +130,6 @@ const navigation = computed(() => [
   { name: 'Expenses', path: '/professional/expenses', icon: Receipt, badgeCount: 0 },
   { name: 'Catalogue', path: '/professional/catalogue', icon: Package, badgeCount: 0 },
   { name: 'Invoices', path: '/professional/invoices', icon: FileText, badgeCount: (professionalStore.stats.pendingInvoices || 0) + (professionalStore.stats.overdueInvoices || 0) },
-  { name: 'Payments', path: '/professional/payments', icon: CreditCard, badgeCount: 0 },
   { name: 'Settings', path: '/professional/settings', icon: Settings, badgeCount: 0 },
 ])
 

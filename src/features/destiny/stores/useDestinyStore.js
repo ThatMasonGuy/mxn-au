@@ -331,10 +331,11 @@ export const useDestinyStore = defineStore('destiny', () => {
                 }
     
             } else {
-                console.warn('[loadGlobalStats] No global stats document found')
+                return false
             }
         } catch (e) {
             console.error('[loadGlobalStats] Error:', e)
+            return false
         }
     }    
 
@@ -437,43 +438,7 @@ export const useDestinyStore = defineStore('destiny', () => {
             }
         } catch (e) {
             console.error('[loadUserAIStats] Error:', e)
-            userAIStats.value = {
-                totalCalls: 0,
-                freshCalls: 0,
-                successfulCalls: 0,
-                totalTokens: 0,
-                promptTokens: 0,
-                completionTokens: 0,
-                promptCostUSD: 0,
-                completionCostUSD: 0,
-                totalCostUSD: 0,
-                totalOpenAICost: 0,
-                totalComputeCostUSD: 0,
-                totalFirestoreReads: 0,
-                totalFirestoreWrites: 0,
-                totalFirestoreCostUSD: 0,
-                totalInfrastructureCost: 0,
-                totalInfrastructureCostUSD: 0,
-                totalChallengesAnalyzed: 0,
-                totalExecutionTimeMs: 0,
-                totalResponseTime: 0,
-                lastCached: false,
-                lastCallAt: null,
-                lastChallengeCount: 0,
-                lastExecutionTime: 0,
-                lastFirestoreReads: 0,
-                lastFirestoreWrites: 0,
-                lastInfrastructureCost: 0,
-                lastOpenAICost: 0,
-                lastResponseTime: 0,
-                lastTokenUsage: {
-                    total: 0,
-                    prompt: 0,
-                    completion: 0,
-                },
-                updatedAt: null,
-                lastUpdated: null,
-            }
+            return false
         }
     }    
 
@@ -528,6 +493,7 @@ export const useDestinyStore = defineStore('destiny', () => {
             }
         } catch (e) {
             console.error('[loadUserSeasonalSummary] Error:', e)
+            return false
         }
     }
 
@@ -568,22 +534,26 @@ export const useDestinyStore = defineStore('destiny', () => {
             }
         } catch (e) {
             console.error('[loadUserOAuthStats] Error:', e)
+            return false
         }
     }
 
     async function loadAllStats() {
         statsLoading.value = true
         try {
-            await Promise.all([
+            const results = await Promise.all([
                 loadGlobalStats(),
                 loadUserAIStats(),
                 loadUserSeasonalSummary(),
                 loadUserOAuthStats()
             ])
+            return !results.includes(false)
         } catch (e) {
             console.error('[loadAllStats] Error:', e)
+            return false
+        } finally {
+            statsLoading.value = false
         }
-        statsLoading.value = false
     }
 
     async function loadDestinyState() {

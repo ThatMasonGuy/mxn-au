@@ -194,7 +194,7 @@
 </template>
 
 <script setup>
-import { ref, defineEmits, computed, watch } from "vue";
+import { ref, computed, watch } from "vue";
 
 const props = defineProps({
   note: Object,

@@ -9,6 +9,6 @@ if (process.platform === 'win32' && !env.JAVA_TOOL_OPTIONS?.includes('jdk.net.un
   env.JAVA_TOOL_OPTIONS = [env.JAVA_TOOL_OPTIONS, `-Djdk.net.unixdomain.tmpdir=${env.SystemRoot}\\Temp`].filter(Boolean).join(' ')
 }
 
-execSync('firebase emulators:exec --project demo-mxn-auth --config firebase.auth-test.json --only auth,firestore "node --test tests/emulator/auth.test.mjs"', {
+execSync('firebase emulators:exec --project demo-mxn-auth --config firebase.auth-test.json --only auth,firestore "node --test --test-concurrency=1 tests/emulator/auth.test.mjs tests/emulator/core.test.mjs"', {
   env, stdio: 'inherit'
 })

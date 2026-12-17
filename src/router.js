@@ -2,6 +2,7 @@
 import { createRouter, createWebHistory } from 'vue-router'
 import { checkRouteAccess } from '@/shared/utils/useRouteGuards'
 import { waitForAuth } from '@/auth'
+import { returnPath } from '@/shared/utils/authPolicy'
 import { useMainStore } from '@/shared/stores/useMainStore'
 import { updateMetaTagsEnhanced } from '@/shared/utils/useDynamicMetaTags'
 import { useLoadingScreen } from '@/shared/composables/useLoadingScreen'
@@ -21,6 +22,7 @@ const router = createRouter({
 
 const { startLoading, stopLoading } = useLoadingScreen()
 
+let privateOwner
 let lastLoggedPath = null
 let pageViewDebounce = null
 
@@ -35,6 +37,18 @@ router.beforeEach(async (to) => {
     if (accessCheck.blocked) {
         stopLoading()
         return accessCheck.redirect
+    }
+
+    // Start a fresh runtime before another account can use cached private
+    // stores, subscriptions or in-flight requests from a previous account.
+    if (to.meta.requiresAuth || to.meta.role || to.meta.permission) {
+        const uid = useMainStore().user.uid
+        if (privateOwner && uid !== privateOwner) {
+            stopLoading()
+            window.location.replace(returnPath(to.fullPath))
+            return false
+        }
+        privateOwner = uid
     }
 })
 

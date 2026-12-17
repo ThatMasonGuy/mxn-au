@@ -34,7 +34,6 @@
 </template>
 
 <script setup>
-import { defineEmits } from "vue";
 
 defineProps({
   isSidebarOpen: Boolean,

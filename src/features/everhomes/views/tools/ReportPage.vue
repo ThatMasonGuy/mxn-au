@@ -18,6 +18,15 @@
 <template>
   <LayoutComponent :header="true" :footer="true">
 
+    <Teleport to="body">
+    <div v-if="saveFailed" role="alert" class="fixed inset-x-0 top-14 sm:top-16 z-[60] mx-auto max-w-4xl bg-amber-100 px-4 py-3 text-sm text-amber-950 shadow">
+      <strong>This device couldn’t save your latest changes.</strong>
+      Keep this page open. Free up storage or allow site data, then retry.
+      <span v-if="!reportState.isOnline">Reconnect to back up your report.</span>
+      <button type="button" class="ml-1 font-bold underline" @click="reportState.retryLocalSave">Retry local save</button>
+    </div>
+    </Teleport>
+
     <!-- ── Top bar ─────────────────────────────────────────────────── -->
     <div class="bg-slate-900 border-b border-slate-800">
       <div class="max-w-4xl mx-auto px-4 sm:px-6 h-10 flex items-center gap-3">
@@ -207,8 +216,8 @@
 </template>
 
 <script setup>
-import { computed, reactive, ref, nextTick } from 'vue'
-import { useRoute } from 'vue-router'
+import { computed, reactive, ref, nextTick, watch } from 'vue'
+import { useRoute, onBeforeRouteLeave, onBeforeRouteUpdate } from 'vue-router'
 import { CheckCircle, ClipboardCheck, LoaderCircle } from '@lucide/vue'
 
 import LayoutComponent     from '@/features/everhomes/components/layouts/LayoutComponent.vue'
@@ -249,6 +258,22 @@ const schema = computed(() => {
 // page with the matching isolated report store.
 // In practice a user navigates away and back, so the composable is always fresh.
 const reportState = useReportState(schema.value)
+const saveFailed = computed(() => reportState.localSave === 'failed')
+function warnBeforeUnload(event) {
+  event.preventDefault()
+  event.returnValue = true
+}
+watch(saveFailed, (failed, _, onCleanup) => {
+  if (!failed) return
+  window.addEventListener('beforeunload', warnBeforeUnload)
+  onCleanup(() => window.removeEventListener('beforeunload', warnBeforeUnload))
+}, { immediate: true })
+
+function confirmLeaving() {
+  return !saveFailed.value || window.confirm('This device couldn’t save your changes. Leave this report anyway?')
+}
+onBeforeRouteLeave(confirmLeaving)
+onBeforeRouteUpdate(confirmLeaving)
 
 // ─── Local UI state ───────────────────────────────────────────────────────────
 const submitModal = reactive({ open: false })

@@ -18,7 +18,7 @@
                 </p>
 
                 <!-- Refresh Controls -->
-                <div class="flex items-center justify-center gap-4">
+                <div class="flex flex-wrap items-center justify-center gap-4">
                     <button @click="refreshStats" :disabled="statsLoading"
                         class="bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-700 hover:to-blue-700 disabled:opacity-50 disabled:cursor-not-allowed px-8 py-3 rounded-xl shadow-lg shadow-cyan-500/25 hover:shadow-cyan-500/60 hover:shadow-2xl text-white font-semibold transition-all duration-300 flex items-center gap-3">
                         <component :is="statsLoading ? RotateCw : RefreshCw" class="w-5 h-5"
@@ -33,7 +33,7 @@
             </div>
 
             <!-- Loading State -->
-            <div v-if="statsLoading && !hasData" class="text-center py-12">
+            <div v-if="statsLoading" class="text-center py-12">
                 <div
                     class="w-20 h-20 bg-gradient-to-br from-purple-500 to-pink-500 rounded-full flex items-center justify-center mx-auto mb-4 animate-pulse">
                     <RotateCw class="w-10 h-10 text-white animate-spin" />
@@ -41,6 +41,9 @@
                 <p class="text-purple-200 text-xl">Loading analytics...</p>
             </div>
 
+            <p v-else-if="!lastUpdated" role="alert" class="text-center text-white">
+                Statistics are unavailable. Select Refresh Stats to try again.
+            </p>
             <!-- Stats Content -->
             <div v-else class="space-y-8">
 
@@ -764,12 +767,7 @@ const {
     statsLoading
 } = storeToRefs(destiny)
 
-const lastUpdated = ref(Date.now())
-
-// Basic data existence check
-const hasData = computed(() =>
-    globalStats.value.ai_stats.totalCalls > 0 || userAIStats.value.totalCalls > 0
-)
+const lastUpdated = ref(null)
 
 // === User Stats ===
 const userSuccessRate = computed(() => {
@@ -938,11 +936,9 @@ function formatExecutionTime(timeMs) {
 }
 
 async function refreshStats() {
-    await destiny.loadAllStats()
-    lastUpdated.value = Date.now()
+    lastUpdated.value = null
+    if (await destiny.loadAllStats()) lastUpdated.value = Date.now()
 }
 
-onMounted(() => {
-    destiny.loadAllStats()
-})
+onMounted(refreshStats)
 </script>

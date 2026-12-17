@@ -798,7 +798,6 @@ export const useProfessionalStore = defineStore('professional', () => {
         fetchExpenses(userId),
         fetchCatalogue(userId),
         fetchJobs(userId),
-        fetchPaymentLinks(userId),
         fetchStats(userId),
         fetchSettings(userId)
       ])

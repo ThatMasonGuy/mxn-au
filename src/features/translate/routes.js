@@ -19,6 +19,7 @@ export default [
     },
     {
         path: '/translate/legal',
+        alias: '/translate/bot/legal',
         name: 'TranslateLegal',
         component: () => import('@/features/translate/views/Legal.vue'),
         meta: {

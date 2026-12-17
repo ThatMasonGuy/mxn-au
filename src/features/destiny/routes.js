@@ -23,7 +23,7 @@ export default [
         name: 'DestinyUsage',
         component: () => import('@/features/destiny/views/DestinyStats.vue'),
         meta: {
-            requiresAuth: false,
+            requiresAuth: true,
             role: null,
             title: 'Destiny 2',
             drawerRanking: 1,

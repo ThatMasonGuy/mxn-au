@@ -412,7 +412,7 @@
 
                         <!-- Info Footer -->
                         <div class="text-xs text-gray-400 space-y-1 border-t border-gray-100 pt-4">
-                            <p>• Settings and content are saved automatically</p>
+                            <p>• Text and appearance are saved on this device. Wi-Fi names and passwords clear when you leave.</p>
                             <p>• Use higher error correction for printed codes</p>
                             <p>• Transparent backgrounds work best with PNG</p>
                         </div>
@@ -446,9 +446,7 @@ import {
     Cog6ToothIcon,
 } from '@heroicons/vue/24/outline'
 
-// Inline icon stubs for lucide equivalents not in heroicons
-const TypeIcon = { template: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="4 7 4 4 20 4 20 7"/><line x1="9" y1="20" x2="15" y2="20"/><line x1="12" y1="4" x2="12" y2="20"/></svg>' }
-const WifiIcon = { template: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.55a11 11 0 0 1 14.08 0"/><path d="M1.42 9a16 16 0 0 1 21.16 0"/><path d="M8.53 16.11a6 6 0 0 1 6.95 0"/><line x1="12" y1="20" x2="12.01" y2="20"/></svg>' }
+import { Type as TypeIcon, Wifi as WifiIcon } from '@lucide/vue'
 
 const defaultSettings = {
     size: 300,
@@ -488,15 +486,22 @@ const presets = {
 const inputMode = useLocalStorage('qr-input-mode', 'text')
 const textInput = useLocalStorage('qr-text-input', '')
 const settings = useLocalStorage('qr-settings', { ...defaultSettings })
-const wifiSsid = useLocalStorage('qr-wifi-ssid', '')
-const wifiPassword = useLocalStorage('qr-wifi-password', '')
+const wifiSsid = ref('')
+const wifiPassword = ref('')
+// Remove credentials persisted by previous versions on this device.
+try {
+    localStorage.removeItem('qr-wifi-password')
+    localStorage.removeItem('qr-wifi-ssid')
+    localStorage.removeItem('qr-filename') // Older file names could contain the network name.
+} catch {
+    // Site storage may be disabled.
+}
 const wifiSecurity = useLocalStorage('qr-wifi-security', 'WPA')
 const wifiHidden = useLocalStorage('qr-wifi-hidden', false)
-const fileName = useLocalStorage('qr-filename', 'qrcode')
+const fileName = ref('qrcode')
 const fileNameManuallySet = ref(false)
 
 const qrContainer = ref(null)
-const qrInstance = ref(null)
 const scanTestOpen = ref(false)
 const copied = ref(false)
 const copiedClipboard = ref(false)
@@ -575,12 +580,9 @@ const cornerType = computed(() => {
     return settings.value.roundingIntensity > 50 ? 'dot' : 'extra-rounded'
 })
 
-function generateQR() {
-    if (!qrContainer.value || !qrData.value) {
-        if (qrContainer.value) qrContainer.value.innerHTML = ''
-        qrInstance.value = null
-        return
-    }
+// Debounce painting only. An export must always resolve the current input.
+const qrInstance = computed(() => {
+    if (dataInfo.value.isEmpty || dataInfo.value.isError) return null
     const bgColor = settings.value.transparentBg ? 'transparent' : settings.value.bgColor
     const options = {
         width: settings.value.size,
@@ -594,8 +596,13 @@ function generateQR() {
         cornersDotOptions: { color: settings.value.fgColor, type: settings.value.roundedModules ? 'dot' : 'square' },
         backgroundOptions: { color: bgColor }
     }
-    qrContainer.value.innerHTML = ''
-    qrInstance.value = new QRCodeStyling(options)
+    return new QRCodeStyling(options)
+})
+
+function generateQR() {
+    if (!qrContainer.value) return
+    qrContainer.value.replaceChildren()
+    if (!qrInstance.value) return
     qrInstance.value.append(qrContainer.value)
     if (usageTrackingReady.value) {
         void trackEverhomesToolUsage({
@@ -670,7 +677,10 @@ function resetAll() {
 
 onMounted(() => {
     nextTick(() => {
-        if (qrData.value) generateQR()
+        if (qrData.value) {
+            fileName.value = deriveFileName(qrData.value)
+            generateQR()
+        }
         usageTrackingReady.value = true
     })
 })

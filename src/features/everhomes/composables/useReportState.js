@@ -1643,6 +1643,8 @@ export function useReportState(schema) {
         openFatalError,
         closeFatalError,
         draftSync,
+        localSave: toRef(store, 'localSave'),
+        retryLocalSave: () => store.$persist(),
         pendingSubmissionId: toRef(store, 'pendingSubmissionId'),
         pendingGeneration: toRef(store, 'pendingGeneration'),
         resumeLink,

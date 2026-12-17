@@ -1,5 +1,5 @@
 <template>
-  <div class="p-4 sm:p-6 lg:p-8 min-h-screen bg-gray-50 dark:bg-gray-900">
+  <div class="p-4 sm:p-6 lg:p-8 min-h-screen bg-gray-50 dark:bg-gray-900 print:min-h-0 print:bg-white print:p-0">
     <!-- Loading -->
     <div v-if="loading" class="text-center py-16">
       <Loader2 :size="32" class="mx-auto mb-3 text-gray-400 animate-spin" />
@@ -23,7 +23,9 @@
 
         <div class="flex flex-wrap items-center gap-2">
           <select
-            v-model="invoice.status"
+            aria-label="Invoice status"
+            :value="invoice.status"
+            :disabled="savingStatus"
             @change="updateStatus"
             class="px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
           >
@@ -45,15 +47,6 @@
           </router-link>
 
           <button
-            v-if="emailEnabled"
-            @click="showEmailDialog = true"
-            class="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 transition-colors"
-          >
-            <Mail :size="14" />
-            Send Email
-          </button>
-
-          <button
             @click="printInvoice"
             class="inline-flex items-center gap-1.5 px-3 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
           >
@@ -63,8 +56,12 @@
         </div>
       </div>
 
+      <p class="mb-4 text-sm text-gray-600 dark:text-gray-300 print:hidden">
+        Print or save a PDF to share with your client. Update the status here after you send it or receive payment.
+      </p>
+
       <!-- Invoice Document -->
-      <div class="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-6 sm:p-10 max-w-4xl mx-auto print:shadow-none print:border-0 print:bg-white print:text-black">
+      <div class="bg-white dark:bg-gray-800 rounded-lg shadow-sm border border-gray-200 dark:border-gray-700 p-6 sm:p-10 max-w-4xl mx-auto print:shadow-none print:p-0 print:border-0 print:bg-white print:text-black">
 
         <!-- Header -->
         <div class="flex flex-col sm:flex-row sm:justify-between gap-6 mb-10">
@@ -146,7 +143,7 @@
               <tr
                 v-for="(item, index) in invoice.items"
                 :key="index"
-                class="border-b border-gray-200 dark:border-gray-700 print:border-gray-200"
+                class="border-b border-gray-200 dark:border-gray-700 print:border-gray-200 print:break-inside-avoid"
               >
                 <td class="py-3 text-gray-700 dark:text-gray-300 print:text-gray-700">{{ item.description }}</td>
                 <td class="py-3 text-right text-gray-700 dark:text-gray-300 print:text-gray-700">{{ item.quantity }}</td>
@@ -160,7 +157,7 @@
         </div>
 
         <!-- Totals -->
-        <div class="flex justify-end mb-10">
+        <div class="flex justify-end mb-10 print:break-inside-avoid">
           <div class="w-72 space-y-2">
             <div class="flex justify-between text-sm">
               <span class="text-gray-500 dark:text-gray-400 print:text-gray-500">Subtotal</span>
@@ -227,54 +224,6 @@
         </div>
       </div>
     </template>
-
-    <!-- Email Dialog -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="showEmailDialog" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4 print:hidden" @click.self="showEmailDialog = false">
-          <div class="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full p-6">
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-4">Send Invoice Email</h3>
-
-            <div class="space-y-3 mb-5">
-              <div>
-                <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">To</label>
-                <input
-                  v-model="emailTo"
-                  type="email"
-                  class="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                  placeholder="client@email.com"
-                />
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Subject</label>
-                <input
-                  v-model="emailSubject"
-                  type="text"
-                  class="w-full px-3 py-2 text-sm rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100"
-                />
-              </div>
-              <div>
-                <label class="block text-xs font-medium text-gray-600 dark:text-gray-400 mb-1">Message</label>
-                <textarea
-                  v-model="emailMessage"
-                  rows="4"
-                  class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 px-3 py-2 text-sm"
-                />
-              </div>
-            </div>
-
-            <div class="flex justify-end gap-3">
-              <button @click="showEmailDialog = false" class="px-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300">Cancel</button>
-              <button @click="sendEmail" :disabled="sendingEmail" class="inline-flex items-center gap-2 px-4 py-2 text-sm bg-emerald-600 text-white rounded-lg hover:bg-emerald-700 disabled:opacity-50">
-                <Loader2 v-if="sendingEmail" :size="14" class="animate-spin" />
-                <Send v-else :size="14" />
-                Send
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
   </div>
 </template>
 
@@ -285,7 +234,7 @@ import { useMainStore } from '@/shared/stores/useMainStore'
 import { useProfessionalStore } from '@/features/professional/stores/useProfessionalStore'
 import { useToast } from '@/shared/components/ui/toast'
 import {
-  ArrowLeft, Pencil, Printer, Mail, Send, Loader2, FileText, Paperclip
+  ArrowLeft, Pencil, Printer, Loader2, FileText, Paperclip
 } from '@lucide/vue'
 
 const route = useRoute()
@@ -296,18 +245,11 @@ const { toast } = useToast()
 
 const loading = ref(false)
 const invoice = ref(null)
-const showEmailDialog = ref(false)
-const sendingEmail = ref(false)
-
-const emailTo = ref('')
-const emailSubject = ref('')
-const emailMessage = ref('')
-
+const savingStatus = ref(false)
 const companyInfo = computed(() => professionalStore.companyInfo)
 const settings = computed(() => professionalStore.settings)
 const currencySymbol = computed(() => settings.value.currencySymbol || '$')
 const taxLabel = computed(() => settings.value.taxLabel || 'Tax')
-const emailEnabled = computed(() => settings.value.emailEnabled)
 
 const hasBankDetails = computed(() =>
   settings.value.bankName || settings.value.bankBSB || settings.value.bankAccountNumber
@@ -341,40 +283,20 @@ function formatCurrency(value) {
 
 function printInvoice() { window.print() }
 
-async function updateStatus() {
+async function updateStatus(event) {
   if (!mainStore.user?.uid || !invoice.value) return
+  const select = event.target
+  const status = select.value
+  savingStatus.value = true
   try {
-    await professionalStore.updateInvoice(mainStore.user.uid, invoice.value.id, { status: invoice.value.status })
+    await professionalStore.updateInvoice(mainStore.user.uid, invoice.value.id, { status })
+    invoice.value.status = status
     toast({ title: 'Updated', description: 'Invoice status updated' })
   } catch (error) {
+    select.value = invoice.value.status
     toast({ title: 'Error', description: 'Failed to update status', variant: 'destructive' })
-  }
-}
-
-async function sendEmail() {
-  if (!mainStore.user?.uid || !invoice.value || !emailTo.value) return
-  sendingEmail.value = true
-  try {
-    await professionalStore.sendInvoiceEmail(
-      mainStore.user.uid,
-      invoice.value.id,
-      emailTo.value,
-      emailSubject.value,
-      emailMessage.value
-    )
-
-    // Update status to sent if draft/pending
-    if (['draft', 'pending'].includes(invoice.value.status)) {
-      invoice.value.status = 'sent'
-      await professionalStore.updateInvoice(mainStore.user.uid, invoice.value.id, { status: 'sent' })
-    }
-
-    toast({ title: 'Queued', description: 'Invoice email has been queued for sending' })
-    showEmailDialog.value = false
-  } catch (error) {
-    toast({ title: 'Error', description: 'Failed to send email', variant: 'destructive' })
   } finally {
-    sendingEmail.value = false
+    savingStatus.value = false
   }
 }
 
@@ -391,13 +313,6 @@ onMounted(async () => {
     ])
 
     invoice.value = professionalStore.invoices.find(inv => inv.id === route.params.id)
-
-    if (invoice.value) {
-      // Pre-fill email dialog
-      emailTo.value = clientContact.value?.email || ''
-      emailSubject.value = `Invoice ${invoice.value.invoiceNumber} from ${companyInfo.value?.companyName || 'Us'}`
-      emailMessage.value = `Hi ${invoice.value.clientName},\n\nPlease find attached invoice ${invoice.value.invoiceNumber} for ${currencySymbol.value}${formatCurrency(invoice.value.total)}.\n\nPayment is due by ${formatDate(invoice.value.dueDate)}.\n\nThank you!`
-    }
   } catch (error) {
     console.error('Error loading invoice:', error)
     toast({ title: 'Error', description: 'Failed to load invoice', variant: 'destructive' })
@@ -408,11 +323,8 @@ onMounted(async () => {
 </script>
 
 <style scoped>
-.fade-enter-active, .fade-leave-active { transition: opacity 0.15s ease; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
-
 @media print {
   @page { margin: 1.5cm; }
-  body { print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+  td { overflow-wrap: anywhere; }
 }
 </style>

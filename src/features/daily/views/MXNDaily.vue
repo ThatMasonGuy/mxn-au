@@ -186,7 +186,8 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted, defineAsyncComponent, shallowRef, nextTick } from 'vue'
 import { useRouter } from 'vue-router'
-import { getAuth, signOut as firebaseSignOut } from 'firebase/auth'
+import { getAuth } from 'firebase/auth'
+import { endSession } from '@/auth'
 import { getFunctions, httpsCallable } from 'firebase/functions'
 import { useWordleStore } from '@/features/daily/stores/useWordleStore'
 import { useWordleUnlimitedStore } from '@/features/daily/stores/useWordleUnlimitedStore'
@@ -287,12 +288,12 @@ function goHome() {
 }
 
 function goToLogin() {
-  router.push('/login?redirect=/daily')
+  router.push({ path: '/login', query: { redirect: window.location.pathname + window.location.search + window.location.hash } })
 }
 
 async function signOut() {
   await completeDailySignOut(
-    () => firebaseSignOut(getAuth()),
+    endSession,
     () => mainStore.clearAuth(),
   )
 }

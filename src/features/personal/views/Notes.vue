@@ -1,8 +1,13 @@
 <!-- src/components/notes/NotesPage.vue -->
 <template>
     <div class="flex h-screen bg-zinc-50 dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100">
+        <div v-if="issue" role="alert" class="fixed top-3 inset-x-3 mx-auto z-50 max-w-lg rounded-lg bg-red-950 p-3 text-white">
+            {{ issue }}
+            <button v-if="pending" class="underline" @click="saveNote">Retry save</button>
+            <button v-else class="underline" @click="issue = ''">Dismiss</button>
+        </div>
         <!-- MAIN LAYOUT CONTAINER -->
-        <div class="flex flex-1 h-full">
+        <div class="flex flex-1 h-full min-w-0">
             <!-- Sidebar (desktop) -->
             <Sidebar :is-sidebar-open="isSidebarOpen" :force-visible="false" :grouped-notes="groupedNotes"
                 :selected-note-id="selectedNoteId" :action-menu-open-id="actionMenuOpenId"
@@ -13,10 +18,10 @@
                 @cancel-rename="handleCancelRename" @delete-note="handleDeleteNote" />
 
             <!-- Notes main area -->
-            <Notes class="flex-1 flex flex-col h-full" ref="notesRef" :selected-note="selectedNote"
-                :is-dark-mode="isDarkMode" :format-time="formatTime" :note-content="noteContent" :is-saving="isSaving"
+            <Notes class="flex-1 min-w-0 flex flex-col h-full" ref="notesRef" :selected-note="selectedNote"
+                :is-dark-mode="isDarkMode" :format-time="formatTime" :is-saving="!!pending && !issue"
                 @toggle-theme="toggleTheme" @toggle-sidebar="toggleSidebar"
-                @update:noteContent="val => noteContent = val" />
+                @update-note="editNote" />
         </div>
 
         <!-- BACKDROP OVERLAY (for mobile sidebar) -->
@@ -43,6 +48,7 @@
 
 <script setup>
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue'
+import { onBeforeRouteLeave } from 'vue-router'
 import { useMainStore } from '@/shared/stores/useMainStore'
 import { useNotesStore } from '@/features/personal/stores/useNotesStore'
 import Sidebar from '@/features/personal/components/notes/layouts/Sidebar.vue'
@@ -56,8 +62,7 @@ const isSidebarOpen = ref(true)
 const isDarkMode = ref(false)
 
 const selectedNoteId = ref(null)
-const noteContent = ref('')
-const isSaving = ref(false)
+const pending = ref(null)
 
 const actionMenuOpenId = ref(null)
 const renamingNoteId = ref(null)
@@ -76,7 +81,6 @@ const accountType = computed(() => {
 })
 
 const groupedNotes = computed(() => {
-    // Example grouping logic. Adjust to match your store’s shape.
     const allNotes = notesStore.activeNotes || []
     const groups = {}
 
@@ -86,12 +90,13 @@ const groupedNotes = computed(() => {
         if (note.updatedAt?.toDate) {
             dateObj = note.updatedAt.toDate()
         } else if (note.updatedAt instanceof Date) {
-            dateObj = note.updatedAt
+            dateObj = new Date(note.updatedAt)
         } else {
             dateObj = new Date(note.updatedAt || Date.now())
         }
 
-        const dateKey = dateObj.toLocaleDateString()
+        dateObj.setHours(0, 0, 0, 0)
+        const dateKey = dateObj.toISOString()
         if (!Array.isArray(groups[dateKey])) {
             groups[dateKey] = []
         }
@@ -119,7 +124,9 @@ const groupedNotes = computed(() => {
 
 const selectedNote = computed(() => {
     if (!selectedNoteId.value) return null
-    return notesStore.activeNotes.find(n => n.id === selectedNoteId.value) || null
+    const note = notesStore.activeNotes.find(n => n.id === selectedNoteId.value)
+    if (!note) return null
+    return pending.value?.id === note.id ? { ...note, ...pending.value } : note
 })
 
 // --- DATE / TIME FORMATTERS (pass down to Sidebar & Notes) ---
@@ -178,32 +185,80 @@ const toggleTheme = () => {
     }
 }
 
-// Create a new note (stub—wire up to your store/composable)
-const handleCreateNote = async () => {
+// User edits are bound to the note that produced them. Hydration and remote
+// snapshots never schedule writes.
+const creating = ref(false)
+const issue = ref('')
+let timer
+let writing
+function editNote(change) {
+    if (change.id !== selectedNoteId.value) return
+    pending.value = { ...pending.value, ...change }
+    clearTimeout(timer)
+    timer = setTimeout(saveNote, 400)
+}
+
+async function saveNote() {
+    clearTimeout(timer)
+    if (writing) return writing
+    if (!pending.value) return true
+    issue.value = ''
+    writing = writePendingEdits()
     try {
-        const result = await notesStore.createNote()
-        if (result?.id) {
-            selectedNoteId.value = result.id
-            noteContent.value = ''
-            // focus editor once it’s mounted
-            await nextTick()
-            notesRef.value?.focusEditor?.()
-        }
-    } catch (e) {
-        console.error('Error creating note:', e)
+        return await writing
+    } finally {
+        writing = null
     }
 }
 
-// When user clicks on a note in the sidebar
-const handleSelectNote = (note) => {
-    if (note && note.id) {
-        selectedNoteId.value = note.id
-        actionMenuOpenId.value = null
-        renamingNoteId.value = null
-        nextTick(() => {
-            notesRef.value?.focusEditor?.()
-        })
+async function writePendingEdits() {
+    try {
+        while (pending.value) {
+            const draft = pending.value
+            const { id, ...changes } = draft
+            await notesStore.updateNote(mainStore.user.uid, id, changes)
+            if (draft === pending.value) pending.value = null
+        }
+        return true
+    } catch {
+        issue.value = 'Your changes haven’t been saved. Keep this note open and retry.'
+        return false
     }
+}
+
+function warnUnsaved(event) {
+    event.preventDefault()
+    event.returnValue = true
+}
+watch(() => !!pending.value, (dirty, _, cleanup) => {
+    if (!dirty) return
+    window.addEventListener('beforeunload', warnUnsaved)
+    cleanup(() => window.removeEventListener('beforeunload', warnUnsaved))
+})
+onBeforeRouteLeave(() => !mainStore.user || saveNote())
+
+function showNote(id) {
+    selectedNoteId.value = id
+    actionMenuOpenId.value = renamingNoteId.value = null
+    if (window.matchMedia('(max-width: 1023px)').matches) isSidebarOpen.value = false
+    nextTick(() => notesRef.value?.focusEditor())
+}
+async function handleCreateNote() {
+    if (creating.value || !mainStore.user) return
+    creating.value = true
+    try {
+        if (!await saveNote()) return
+        issue.value = ''
+        const id = await notesStore.createNote(mainStore.user.uid)
+        if (await saveNote()) showNote(id)
+    } catch {
+        issue.value = 'Couldn’t create a note. Check your connection and try again.'
+    } finally {
+        creating.value = false
+    }
+}
+async function handleSelectNote(note) {
+    if (note?.id && await saveNote()) showNote(note.id)
 }
 
 // Open the “…” menu for a specific note
@@ -223,14 +278,15 @@ const handleStartRename = (note) => {
     actionMenuOpenId.value = null
 }
 
-// Confirm rename (stub—wire up to store)
+// Confirm rename
 const handleConfirmRename = async (note, newName) => {
+    if (!await saveNote()) return
     const trimmed = newName.trim()
     if (trimmed && note?.id && mainStore.user?.uid) {
         try {
             await notesStore.renameNote(mainStore.user.uid, note.id, trimmed)
         } catch (err) {
-            console.error('Error renaming note:', err)
+            issue.value = 'Couldn’t rename this note. Try again.'
         }
     }
     renamingNoteId.value = null
@@ -241,71 +297,34 @@ const handleCancelRename = () => {
     renamingNoteId.value = null
 }
 
-// Delete a note (stub—wire up to store)
+// Delete a note
 const handleDeleteNote = async (note) => {
     if (note?.id && mainStore.user?.uid) {
         try {
+            if (!await saveNote()) return
             await notesStore.deleteNote(mainStore.user.uid, note.id)
             if (selectedNoteId.value === note.id) {
                 selectedNoteId.value = null
-                noteContent.value = ''
             }
         } catch (err) {
-            console.error('Error deleting note:', err)
+            issue.value = 'Couldn’t delete this note. Try again.'
         }
     }
     actionMenuOpenId.value = null
 }
 
-// Whenever the selected note changes, load its content
-watch(selectedNoteId, async (newId, oldId) => {
-    if (oldId && mainStore.user?.uid) {
-        notesStore.unsubscribeFromNote(oldId)
-    }
-    if (newId && mainStore.user?.uid) {
-        await notesStore.subscribeToNoteContent(mainStore.user.uid, newId)
-        // Load content into local `noteContent`
-        noteContent.value = notesStore.noteContents[newId] || ''
-        // Focus the editor
-        nextTick(() => {
-            notesRef.value?.focusEditor?.()
-        })
-    } else {
-        noteContent.value = ''
-    }
+watch(selectedNoteId, (id, previous) => {
+    if (previous) notesStore.unsubscribeFromNote(previous)
+    if (id && mainStore.user) notesStore.subscribeToNoteContent(mainStore.user.uid, id)
 })
 
-// When the user types/edit content, auto-save (stub)
-watch(noteContent, (newVal) => {
-    isSaving.value = true
-    // Debounce or throttle as needed
-    clearTimeout(saveTimeout)
-    saveTimeout = setTimeout(async () => {
-        if (selectedNoteId.value) {
-            try {
-                await notesStore.updateNoteContent(mainStore.user.uid, selectedNoteId.value, newVal)
-            } catch (err) {
-                console.error('Error saving note:', err)
-            }
-        }
-        isSaving.value = false
-    }, 500)
-})
-
-let saveTimeout = null
-
-// On mount: load initial notes list
 onMounted(async () => {
-    if (mainStore.user?.uid) {
-        await notesStore.loadUserProfile(mainStore.user.uid)
-        await notesStore.loadNotes(mainStore.user.uid)
-        // If there are any notes, select the most recent by default
-        if (notesStore.activeNotes.length > 0) {
-            const sorted = [...notesStore.activeNotes].sort(
-                (a, b) => (b.updatedAt?.toDate?.().getTime() || 0) - (a.updatedAt?.toDate?.().getTime() || 0)
-            )
-            selectedNoteId.value = sorted[0]?.id || null
-        }
+    try {
+        const uid = mainStore.user.uid
+        await Promise.all([notesStore.loadUserProfile(uid), notesStore.loadNotes(uid)])
+        if (!selectedNoteId.value) selectedNoteId.value = notesStore.activeNotes[0]?.id ?? null
+    } catch {
+        issue.value = 'Couldn’t load your notes. Check your connection and reload this page.'
     }
     // Detect system dark‐mode preference
     if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
@@ -315,10 +334,8 @@ onMounted(async () => {
 })
 
 onUnmounted(() => {
-    if (saveTimeout) clearTimeout(saveTimeout)
-    if (selectedNoteId.value && mainStore.user?.uid) {
-        notesStore.unsubscribeFromNote(selectedNoteId.value)
-    }
+    clearTimeout(timer)
+    notesStore.unsubscribeAll()
 })
 </script>
 

@@ -342,24 +342,8 @@ export default [
         },
     },
 
-    // --- Payment Links ---
-    {
-        path: '/professional/payments',
-        name: 'Professional - Payments',
-        component: () => import('@/features/professional/views/PaymentLinks.vue'),
-        meta: {
-            requiresAuth: true,
-            role: null,
-            title: 'Payments',
-            icon: 'CreditCard',
-            drawerRanking: 8,
-            drawerVisible: true,
-            layout: 'professional',
-            description: 'Manage Stripe payment and subscription links.',
-            badge: '',
-            requiresOverlay: false,
-        },
-    },
+    // Bookmarked payment URLs now lead to manual invoice tracking.
+    { path: '/professional/payments', redirect: '/professional/invoices' },
 
     // --- Settings ---
     {

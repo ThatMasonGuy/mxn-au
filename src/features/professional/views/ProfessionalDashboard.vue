@@ -16,7 +16,7 @@
         <div class="flex-1">
           <h3 class="text-base sm:text-lg font-semibold text-blue-900 dark:text-blue-100 mb-1">Complete Your Setup</h3>
           <p class="text-sm sm:text-base text-blue-700 dark:text-blue-300 mb-3">
-            Get started by adding your company information. This will appear on your invoices and emails.
+            Get started by adding your company information. This will appear on your invoices.
           </p>
           <router-link to="/professional/company" class="btn-professional-primary inline-flex items-center gap-2">
             <Building2 :size="16" />
@@ -215,7 +215,6 @@ import {
   Plus,
   UserPlus,
   Package,
-  CreditCard
 } from '@lucide/vue'
 
 const mainStore = useMainStore()
@@ -230,7 +229,6 @@ const quickActions = [
   { label: 'New Job', path: '/professional/jobs/new', icon: FolderKanban, bgClass: 'bg-purple-100 dark:bg-purple-900/50', iconClass: 'text-purple-600 dark:text-purple-400' },
   { label: 'Add Expense', path: '/professional/expenses/new', icon: Receipt, bgClass: 'bg-orange-100 dark:bg-orange-900/50', iconClass: 'text-orange-600 dark:text-orange-400' },
   { label: 'Catalogue', path: '/professional/catalogue/new', icon: Package, bgClass: 'bg-teal-100 dark:bg-teal-900/50', iconClass: 'text-teal-600 dark:text-teal-400' },
-  { label: 'Payment Link', path: '/professional/payments', icon: CreditCard, bgClass: 'bg-pink-100 dark:bg-pink-900/50', iconClass: 'text-pink-600 dark:text-pink-400' },
 ]
 
 const recentInvoices = computed(() => (professionalStore.sortedInvoices || []).slice(0, 5))

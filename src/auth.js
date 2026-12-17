@@ -157,10 +157,35 @@ export async function requestPasswordReset(email) {
     }
 }
 
-export async function signOut() {
-    if (auth.currentUser) void trackLogin(auth.currentUser.uid, 'logout').catch(optionalFailure)
+// Firebase's local persistence can miss a change when a second tab opens
+// and signs out before the first storage poll. Notify only the same account.
+let signOutChannel
+try {
+    signOutChannel = new BroadcastChannel('mxn-sign-out')
+    signOutChannel.onmessage = async ({ data }) => {
+        if (!data?.uid || auth.currentUser?.uid !== data.uid) return
+        try {
+            await auth.signOut()
+        } catch {
+            // Hide the previous user's view even if local persistence fails.
+            clearSession()
+            location.reload()
+        }
+    }
+} catch {
+    // The Firebase observer remains active where BroadcastChannel is unavailable.
+}
+
+export async function endSession() {
+    const uid = auth.currentUser?.uid
+    if (uid) void trackLogin(uid, 'logout').catch(optionalFailure)
     await auth.signOut()
     clearSession()
+    if (uid) signOutChannel?.postMessage({ uid })
+}
+
+export async function signOut() {
+    await endSession()
     await router.replace('/login')
 }
 

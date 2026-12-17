@@ -14,7 +14,7 @@
 
       <!-- Page Content -->
       <div class="flex-grow">
-        <router-view v-slot="{ Component, route }">
+        <router-view v-if="!blocked" v-slot="{ Component, route }">
           <!-- Professional Layout Wrapper -->
           <ProfessionalLayout v-if="layout === 'professional'">
             <component :is="Component" :key="route.fullPath" ref="pageRef" />
@@ -38,8 +38,9 @@
 <script setup>
 import { Toaster } from '@/shared/components/ui/toast'
 import { TooltipProvider } from '@/shared/components/ui/tooltip'
-import { ref, computed, watchEffect, defineAsyncComponent } from 'vue'
-import { useRoute } from 'vue-router'
+import { ref, computed, watch, watchEffect, defineAsyncComponent } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
+import { checkRouteAccess } from '@/shared/utils/useRouteGuards'
 import { useLoadingScreen } from '@/shared/composables/useLoadingScreen'
 import LoadingScreen from '@/shared/components/common/LoadingScreen.vue'
 import AnalyticsNotice from '@/shared/components/common/AnalyticsNotice.vue'
@@ -64,6 +65,13 @@ const ProfessionalLayout = defineAsyncComponent(() =>
 )
 
 const route = useRoute()
+const router = useRouter()
+// Route guards only run on navigation. A Firebase session can end in another
+// tab while an already loaded record is still on screen.
+const blocked = computed(() => checkRouteAccess(route, { notify: false }).redirect)
+watch(blocked, redirect => {
+    if (redirect) void router.replace(redirect)
+})
 const pageRef = ref(null)
 const pageAuthor = ref('[VLR]Mason in s10154')
 

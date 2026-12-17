@@ -10,8 +10,8 @@
             </span>
 
             <!-- Dynamic input -->
-            <component :is="inputTag" v-model="modelValueLocal" v-bind="inputAttrs" :class="inputClass" class="w-full"
-                :disabled="disabled" @input="update" @change="update">
+            <component :is="inputTag" :value="modelValue" :aria-label="label" v-bind="inputAttrs" :class="inputClass" class="w-full"
+                :disabled="disabled" @[inputEvent]="update">
                 <!-- Options for select -->
                 <option v-for="opt in options" :key="opt.value" :value="opt.value">
                     {{ opt.label }}
@@ -25,7 +25,7 @@
 </template>
 
 <script setup>
-import { computed, toRefs } from 'vue'
+import { computed } from 'vue'
 
 const props = defineProps({
     modelValue: [String, Number, Date],
@@ -49,15 +49,11 @@ const props = defineProps({
 
 const emit = defineEmits(['update:modelValue'])
 
-const { modelValue } = toRefs(props)
-const modelValueLocal = computed({
-    get: () => modelValue.value,
-    set: (val) => emit('update:modelValue', val)
-})
-
 const inputTag = computed(() => {
     return props.type === 'select' ? 'select' : 'input'
 })
+
+const inputEvent = computed(() => props.type === 'select' ? 'change' : 'input')
 
 const inputAttrs = computed(() => {
     const base = {

@@ -3,25 +3,16 @@
     <!-- Header -->
     <header class="border-b border-gray-200 bg-white/80 backdrop-blur-sm sticky top-0 z-10">
       <div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div class="flex justify-between items-center h-16">
+        <div class="flex justify-between items-center gap-2 min-h-16">
           <div class="flex items-center gap-2">
             <Briefcase :size="24" class="text-blue-600" />
-            <span class="text-xl font-bold text-gray-900">Professional Suite</span>
+            <span class="text-sm sm:text-xl font-bold text-gray-900">Professional Suite</span>
           </div>
           <router-link
-            v-if="isAuthenticated"
             to="/professional/home"
-            class="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+            class="inline-flex shrink-0 items-center gap-2 px-3 sm:px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
           >
-            Go to Dashboard
-            <ArrowRight :size="16" />
-          </router-link>
-          <router-link
-            v-else
-            to="/login"
-            class="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            Sign In
+            {{ isAuthenticated ? 'Go to Dashboard' : 'Sign In' }}
             <ArrowRight :size="16" />
           </router-link>
         </div>
@@ -32,16 +23,16 @@
     <section class="pt-20 pb-16 px-4 sm:px-6 lg:px-8">
       <div class="max-w-7xl mx-auto">
         <div class="text-center">
-          <h1 class="text-5xl sm:text-6xl font-bold text-gray-900 mb-6">
+          <h1 class="text-3xl sm:text-5xl lg:text-6xl [overflow-wrap:anywhere] font-bold text-gray-900 mb-6">
             Manage Your Business
             <span class="block text-blue-600 mt-2">Professionally</span>
           </h1>
           <p class="text-xl text-gray-600 max-w-2xl mx-auto mb-8">
             A complete suite of tools to manage your contacts, generate professional invoices, 
-            and keep your business organized. Simple, powerful, and built for small businesses.
+            and keep your business organised. Simple, powerful, and built for small businesses.
           </p>
           <router-link
-            :to="isAuthenticated ? '/professional/home' : '/login'"
+            to="/professional/home"
             class="inline-flex items-center gap-2 px-8 py-4 bg-blue-600 text-white text-lg rounded-lg hover:bg-blue-700 transition-colors shadow-lg shadow-blue-600/20"
           >
             {{ isAuthenticated ? 'Go to Dashboard' : 'Get Started' }}
@@ -106,10 +97,10 @@
           Ready to Get Started?
         </h2>
         <p class="text-xl text-gray-600 mb-8">
-          Join thousands of small businesses managing their work professionally.
+          Add a client and create your first invoice.
         </p>
         <router-link
-          :to="isAuthenticated ? '/professional/home' : '/login'"
+          to="/professional/home"
           class="inline-flex items-center gap-2 px-8 py-4 bg-blue-600 text-white text-lg rounded-lg hover:bg-blue-700 transition-colors shadow-lg shadow-blue-600/20"
         >
           {{ isAuthenticated ? 'Go to Dashboard' : 'Start Free Today' }}
@@ -153,7 +144,7 @@ const features = [
   {
     icon: Users,
     title: 'Contact Management',
-    description: 'Keep all your client and vendor contacts organized in one centralized location.'
+    description: 'Keep all your client and vendor contacts organised in one centralised location.'
   },
   {
     icon: FileText,
@@ -162,13 +153,13 @@ const features = [
   },
   {
     icon: Zap,
-    title: 'Lightning Fast',
-    description: 'Generate and send invoices in just a few clicks. No more manual document creation.'
+    title: 'Manual tracking',
+    description: 'Mark invoices as sent, paid or overdue as you manage them.'
   },
   {
     icon: Shield,
     title: 'Secure & Private',
-    description: 'Your data is encrypted and stored securely with enterprise-grade security.'
+    description: 'Sign in with your Tempest ID to access your business records.'
   },
   {
     icon: Cloud,
@@ -184,11 +175,11 @@ const steps = [
   },
   {
     title: 'Add Contacts',
-    description: 'Import or manually add your clients and vendors to your contact list.'
+    description: 'Add clients and vendors to your contact list.'
   },
   {
     title: 'Create Invoices',
-    description: 'Generate professional invoices and send them to your clients instantly.'
+    description: 'Print your invoice or save it as a PDF to share with your client.'
   }
 ]
 </script>

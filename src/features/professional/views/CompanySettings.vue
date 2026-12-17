@@ -3,7 +3,7 @@
     <!-- Header -->
     <div class="mb-6 lg:mb-8">
       <h1 class="text-2xl sm:text-3xl font-bold text-gray-900 dark:text-gray-100 mb-1">Company Settings</h1>
-      <p class="text-gray-600 dark:text-gray-400">Manage your company information, billing defaults and integrations.</p>
+      <p class="text-gray-600 dark:text-gray-400">Manage your company information and billing defaults.</p>
     </div>
 
     <form @submit.prevent="handleSubmit" class="space-y-6">
@@ -189,79 +189,9 @@
             <textarea
               v-model="form.defaultPaymentInstructions"
               rows="2"
-              placeholder="Please pay via bank transfer or use the payment link provided."
+              placeholder="Please pay by bank transfer and quote the invoice number."
               class="w-full rounded-lg border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-700 text-gray-900 dark:text-gray-100 px-3 py-2 text-sm"
             />
-          </div>
-        </div>
-      </section>
-
-      <!-- ═══ Stripe Connection ═══ -->
-      <section class="professional-card">
-        <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1">Stripe Integration</h2>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mb-5">Connect Stripe to generate payment and subscription links.</p>
-
-        <div v-if="form.stripeConnected" class="flex items-center gap-3 p-4 bg-emerald-50 dark:bg-emerald-900/20 border border-emerald-200 dark:border-emerald-800 rounded-lg mb-4">
-          <CheckCircle :size="20" class="text-emerald-600 dark:text-emerald-400 flex-shrink-0" />
-          <div class="flex-1">
-            <p class="text-sm font-medium text-emerald-800 dark:text-emerald-200">Stripe Connected</p>
-            <p class="text-xs text-emerald-600 dark:text-emerald-400">Account: {{ form.stripeAccountId }}</p>
-          </div>
-          <button type="button" @click="disconnectStripe" class="text-sm text-red-600 dark:text-red-400 hover:underline">
-            Disconnect
-          </button>
-        </div>
-
-        <div v-else class="flex items-center gap-3 p-4 bg-gray-50 dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg mb-4">
-          <AlertCircle :size="20" class="text-gray-400 flex-shrink-0" />
-          <div class="flex-1">
-            <p class="text-sm text-gray-600 dark:text-gray-400">Stripe is not connected. Payment links will not work until connected.</p>
-          </div>
-        </div>
-
-        <div>
-          <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Stripe Account ID</label>
-          <Input v-model="form.stripeAccountId" placeholder="acct_1234567890" />
-          <p class="text-xs text-gray-500 dark:text-gray-400 mt-1">Enter your Stripe account ID and save to connect.</p>
-        </div>
-
-        <div class="flex items-center gap-3 mt-3">
-          <input id="stripeConnected" v-model="form.stripeConnected" type="checkbox" class="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-          <label for="stripeConnected" class="text-sm text-gray-700 dark:text-gray-300">Mark as connected</label>
-        </div>
-      </section>
-
-      <!-- ═══ Email Configuration ═══ -->
-      <section class="professional-card">
-        <h2 class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-1">Email Configuration</h2>
-        <p class="text-sm text-gray-500 dark:text-gray-400 mb-5">Configure how outgoing invoice and reminder emails appear.</p>
-
-        <div class="space-y-4">
-          <div class="flex items-center gap-3 mb-2">
-            <input id="emailEnabled" v-model="form.emailEnabled" type="checkbox" class="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" />
-            <label for="emailEnabled" class="text-sm font-medium text-gray-700 dark:text-gray-300">Enable email sending</label>
-          </div>
-
-          <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">From Name</label>
-              <Input v-model="form.emailFromName" placeholder="Acme Corporation" :disabled="!form.emailEnabled" />
-            </div>
-            <div>
-              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Reply-To Email</label>
-              <Input v-model="form.emailReplyTo" type="email" placeholder="billing@company.com" :disabled="!form.emailEnabled" />
-            </div>
-          </div>
-
-          <div>
-            <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Reminder Schedule</label>
-            <div class="flex items-center gap-3 mb-2">
-              <input id="reminderEnabled" v-model="form.reminderEnabled" type="checkbox" class="w-4 h-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500" :disabled="!form.emailEnabled" />
-              <label for="reminderEnabled" class="text-sm text-gray-700 dark:text-gray-300">Send automatic reminders for overdue invoices</label>
-            </div>
-            <p v-if="form.reminderEnabled" class="text-xs text-gray-500 dark:text-gray-400">
-              Reminders will be sent {{ form.reminderDays?.join(', ') || '7, 14, 30' }} days after the due date.
-            </p>
           </div>
         </div>
       </section>
@@ -301,9 +231,7 @@ import {
   Upload,
   Trash2,
   Save,
-  Loader2,
-  CheckCircle,
-  AlertCircle
+  Loader2
 } from '@lucide/vue'
 
 const mainStore = useMainStore()
@@ -345,15 +273,6 @@ const form = reactive({
   taxRate: 10,
   defaultInvoiceNotes: '',
   defaultPaymentInstructions: '',
-  // Stripe
-  stripeAccountId: '',
-  stripeConnected: false,
-  // Email
-  emailEnabled: false,
-  emailFromName: '',
-  emailReplyTo: '',
-  reminderEnabled: false,
-  reminderDays: [7, 14, 30],
 })
 
 // Map currency to symbol
@@ -408,11 +327,6 @@ function removeLogo() {
   if (fileInput.value) fileInput.value.value = ''
 }
 
-function disconnectStripe() {
-  form.stripeAccountId = ''
-  form.stripeConnected = false
-}
-
 async function handleSubmit() {
   if (!mainStore.user?.uid) return
   saving.value = true
@@ -441,9 +355,6 @@ async function handleSubmit() {
       'invoicePrefix', 'invoiceNextNumber', 'defaultPaymentTermsDays',
       'currency', 'currencySymbol', 'taxEnabled', 'taxLabel', 'taxRate',
       'defaultInvoiceNotes', 'defaultPaymentInstructions',
-      'stripeAccountId', 'stripeConnected',
-      'emailEnabled', 'emailFromName', 'emailReplyTo',
-      'reminderEnabled', 'reminderDays'
     ]
     const settingsData = {}
     settingsFields.forEach(k => { settingsData[k] = form[k] })

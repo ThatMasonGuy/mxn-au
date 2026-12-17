@@ -62,8 +62,11 @@
         <span class="text-xs text-slate-500 font-medium">
           {{ reportState.completedCount }} / {{ reportState.checklistSections.length }} sections done
         </span>
-        <span class="flex items-center gap-1 text-[0.65rem] font-semibold text-slate-600">
-          <Save class="w-3 h-3" />Auto-saved
+        <span v-if="reportState.localSave === 'saved'" class="flex items-center gap-1 text-xs font-semibold text-slate-400">
+          <Save class="w-3 h-3" />Saved on device
+        </span>
+        <span v-else-if="reportState.localSave === 'failed'" class="text-xs font-bold text-amber-300">
+          Local save failed
         </span>
       </div>
     </div>

@@ -102,14 +102,6 @@
           <!-- Actions -->
           <div class="flex items-center gap-2 mt-3 pt-3 border-t border-gray-100 dark:border-gray-700">
             <button
-              @click="generateQuickLink(item)"
-              class="flex-1 inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-lg border border-gray-300 dark:border-gray-600 hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300 transition-colors"
-              :title="!stripeConnected ? 'Connect Stripe first' : 'Generate payment link'"
-            >
-              <CreditCard :size="13" />
-              Payment Link
-            </button>
-            <button
               @click="$router.push(`/professional/catalogue/${item.id}/edit`)"
               class="p-1.5 rounded-lg hover:bg-gray-100 dark:hover:bg-gray-700 text-gray-400 hover:text-gray-600 dark:hover:text-gray-300 transition-colors"
             >
@@ -143,45 +135,6 @@
         </div>
       </Transition>
     </Teleport>
-
-    <!-- Quick Link Created Toast (inline) -->
-    <Teleport to="body">
-      <Transition name="fade">
-        <div v-if="quickLinkItem" class="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4" @click.self="quickLinkItem = null">
-          <div class="bg-white dark:bg-gray-800 rounded-xl shadow-xl max-w-md w-full p-6">
-            <h3 class="text-lg font-semibold text-gray-900 dark:text-gray-100 mb-2">Generate Payment Link</h3>
-            <p class="text-sm text-gray-600 dark:text-gray-400 mb-4">
-              Create a one-time payment link for <strong>{{ quickLinkItem.name }}</strong> ({{ currencySymbol }}{{ formatCurrency(quickLinkItem.price) }}).
-            </p>
-
-            <div v-if="!stripeConnected" class="p-3 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg mb-4">
-              <p class="text-sm text-yellow-700 dark:text-yellow-400">
-                Stripe is not connected. Connect it in
-                <router-link to="/professional/company" class="underline font-medium" @click="quickLinkItem = null">Company Settings</router-link>
-                first.
-              </p>
-            </div>
-
-            <div class="mb-4">
-              <label class="block text-sm font-medium text-gray-700 dark:text-gray-300 mb-1">Description (optional)</label>
-              <Input v-model="quickLinkDescription" :placeholder="`Payment for ${quickLinkItem.name}`" />
-            </div>
-
-            <div class="flex justify-end gap-3">
-              <button @click="quickLinkItem = null" class="px-4 py-2 text-sm border border-gray-300 dark:border-gray-600 rounded-lg hover:bg-gray-50 dark:hover:bg-gray-700 text-gray-700 dark:text-gray-300">Cancel</button>
-              <button
-                @click="createQuickLink"
-                :disabled="!stripeConnected || creatingLink"
-                class="inline-flex items-center gap-2 px-4 py-2 text-sm bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
-              >
-                <Loader2 v-if="creatingLink" :size="14" class="animate-spin" />
-                Create Link
-              </button>
-            </div>
-          </div>
-        </div>
-      </Transition>
-    </Teleport>
   </div>
 </template>
 
@@ -192,7 +145,7 @@ import { useProfessionalStore } from '@/features/professional/stores/useProfessi
 import { Input } from '@/shared/components/ui/input'
 import { useToast } from '@/shared/components/ui/toast'
 import {
-  Plus, Search, Package, CreditCard, Pencil, Trash2, Loader2
+  Plus, Search, Package, Pencil, Trash2, Loader2
 } from '@lucide/vue'
 
 const mainStore = useMainStore()
@@ -202,12 +155,8 @@ const { toast } = useToast()
 const searchQuery = ref('')
 const filterType = ref('')
 const deleteTarget = ref(null)
-const quickLinkItem = ref(null)
-const quickLinkDescription = ref('')
-const creatingLink = ref(false)
 
 const currencySymbol = computed(() => professionalStore.settings.currencySymbol || '$')
-const stripeConnected = computed(() => professionalStore.settings.stripeConnected)
 
 const filteredItems = computed(() => {
   let list = [...professionalStore.sortedCatalogue]
@@ -241,33 +190,6 @@ async function handleDelete() {
     toast({ title: 'Error', description: 'Failed to delete item', variant: 'destructive' })
   }
   deleteTarget.value = null
-}
-
-function generateQuickLink(item) {
-  quickLinkItem.value = item
-  quickLinkDescription.value = `Payment for ${item.name}`
-}
-
-async function createQuickLink() {
-  if (!quickLinkItem.value || !mainStore.user?.uid) return
-  creatingLink.value = true
-  try {
-    await professionalStore.createPaymentLink(mainStore.user.uid, {
-      type: 'one_time',
-      description: quickLinkDescription.value || `Payment for ${quickLinkItem.value.name}`,
-      amount: quickLinkItem.value.price,
-      currency: professionalStore.settings.currency || 'AUD',
-      catalogueItemId: quickLinkItem.value.id,
-      catalogueItemName: quickLinkItem.value.name
-    })
-    toast({ title: 'Created', description: 'Payment link request created. It will be available shortly.' })
-    quickLinkItem.value = null
-    quickLinkDescription.value = ''
-  } catch (error) {
-    toast({ title: 'Error', description: 'Failed to create payment link', variant: 'destructive' })
-  } finally {
-    creatingLink.value = false
-  }
 }
 
 function formatCurrency(value) {

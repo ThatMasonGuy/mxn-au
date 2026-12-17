@@ -84,7 +84,7 @@ export const publicSeoRoutes = [
     path: '/professional',
     title: 'Professional Suite',
     description:
-      'A small-business toolkit by Mason for contacts, invoices, projects, expenses, payment links, and practical workflow experiments.',
+      'Manage contacts, projects and expenses. Create printable invoices and track their status manually.',
     changefreq: 'weekly',
     priority: '0.8',
   },
@@ -159,14 +159,6 @@ export const publicSeoRoutes = [
       'Generate customizable QR codes for Everhomes links, property resources, text, and Wi-Fi credentials.',
     changefreq: 'monthly',
     priority: '0.5',
-  },
-  {
-    path: '/destiny/usage',
-    title: 'Destiny 2 Usage Stats',
-    description:
-      'View usage statistics for the MXN Destiny 2 web app and its challenge-progress tooling.',
-    changefreq: 'monthly',
-    priority: '0.4',
   },
   {
     path: '/translate',
@@ -262,14 +254,6 @@ export const publicSeoRoutes = [
     description:
       'Find similar TopHeroes traits and plan trades with a focused comparison tool.',
     changefreq: 'monthly',
-    priority: '0.6',
-  },
-  {
-    path: '/topheroes/tools/rankings/view',
-    title: 'TopHeroes Published Rankings',
-    description:
-      'View published TopHeroes guild ranking reports and shared server ranking data.',
-    changefreq: 'weekly',
     priority: '0.6',
   },
   {
@@ -519,6 +503,7 @@ export function getSeoContextForPath(path = '/', routeMeta = {}) {
 }
 
 export const noIndexPathPrefixes = [
+  '/destiny',
   '/personal',
   '/minecraft',
   '/server',

@@ -93,7 +93,6 @@
 </template>
 
 <script setup>
-import { defineEmits } from "vue";
 import SidebarHeader from "../sidebar/SidebarHeader.vue";
 import SidebarGroup from "../sidebar/Group.vue";
 import SidebarFooter from "../sidebar/Footer.vue";

@@ -158,7 +158,7 @@ export const useNotesStore = defineStore('notesStore', () => {
                 // Also update the metadata in notes[].updatedAt if needed
                 const idx = notes.value.findIndex(n => n.id === noteId)
                 if (idx !== -1) {
-                    notes.value[idx].updatedAt = data.updatedAt
+                    Object.assign(notes.value[idx], data)
                 }
             } else {
                 // If note was deleted remotely, remove from local maps
@@ -190,14 +190,11 @@ export const useNotesStore = defineStore('notesStore', () => {
     /**
      * Update a note’s content. Also bumps updatedAt timestamp.
      */
-    async function updateNoteContent(userId, noteId, newContent) {
-        const noteDoc = doc(firestore, `users/${userId}/personal/notes/notes/${noteId}`)
-        await updateDoc(noteDoc, {
-            content: newContent,
-            updatedAt: serverTimestamp()
-        })
-        // local noteContents will be updated by the snapshot listener,
-        // and loadNotes() can be called if you want to re-fetch the list
+    async function updateNote(userId, noteId, changes) {
+        const noteDoc = doc(firestore, 'users', userId, 'personal', 'notes', 'notes', noteId)
+        await updateDoc(noteDoc, { ...changes, updatedAt: serverTimestamp() })
+        const note = notes.value.find(n => n.id === noteId)
+        if (note) Object.assign(note, changes)
     }
 
     /**
@@ -261,7 +258,7 @@ export const useNotesStore = defineStore('notesStore', () => {
         subscribeToNoteContent,
         unsubscribeFromNote,
         unsubscribeAll,
-        updateNoteContent,
+        updateNote,
         renameNote,
         deleteNote,
         hardDeleteNote

@@ -592,7 +592,7 @@ async function submitViaDraftService() {
     || !canSubmit.value
   ) return
   if (!navigator.onLine) {
-    state.error = 'You appear to be offline. Your draft is kept on this device and will be backed up when you reconnect.'
+    state.error = 'You’re offline. Keep this page open and reconnect to back up your draft before submitting.'
     return
   }
 

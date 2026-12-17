@@ -2,17 +2,17 @@
 import { useMainStore } from '@/shared/stores/useMainStore'
 import { useToast } from '@/shared/components/ui/toast'
 
-export function checkRouteAccess(to) {
+export function checkRouteAccess(to, { notify = true } = {}) {
     const store = useMainStore()
     const { toast } = useToast()
 
     // No requirements? Allow access
-    if (!to.meta?.requiresAuth && !to.meta?.role) {
+    if (!to.meta?.requiresAuth && !to.meta?.role && !to.meta?.permission) {
         return { blocked: false }
     }
 
     // Auth required but not authenticated
-    if (to.meta.requiresAuth && !store.isAuthenticated) {
+    if (!store.isAuthenticated) {
         return {
             blocked: true,
             redirect: {
@@ -24,7 +24,7 @@ export function checkRouteAccess(to) {
 
     // Role required but user lacks it
     if (to.meta.role && !store.hasRole(to.meta.role)) {
-        toast({
+        if (notify) toast({
             title: 'Unauthorized',
             description: `You need the '${to.meta.role}' role to access this page.`,
             variant: 'error',
@@ -44,7 +44,7 @@ export function checkRouteAccess(to) {
 
     // Permission-based access (optional)
     if (to.meta.permission && !store.hasPermission(to.meta.permission)) {
-        toast({
+        if (notify) toast({
             title: 'Insufficient permissions',
             description: 'You do not have permission to access this feature.',
             variant: 'error',

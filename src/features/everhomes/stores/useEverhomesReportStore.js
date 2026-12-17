@@ -127,6 +127,29 @@ export const REPORT_STORE_CONFIG = Object.freeze({
 
 function createEverhomesReportStore(reportType) {
     const config = REPORT_STORE_CONFIG[reportType]
+    // Stay outside the persisted state so updating the receipt cannot trigger
+    // another write. The persistence plugin normally swallows storage errors.
+    const localSave = ref('idle')
+    const storage = {
+        getItem(key) {
+            try {
+                const value = window.localStorage.getItem(key)
+                if (value) localSave.value = 'saved'
+                return value
+            } catch {
+                localSave.value = 'failed'
+                return null
+            }
+        },
+        setItem(key, value) {
+            try {
+                window.localStorage.setItem(key, value)
+                localSave.value = 'saved'
+            } catch {
+                localSave.value = 'failed'
+            }
+        },
+    }
     return defineStore(
     config.storeId,
     () => {
@@ -240,6 +263,7 @@ function createEverhomesReportStore(reportType) {
         const hasChecklistStarted = computed(() => checklistSections.value.length > 0)
 
         return {
+            localSave: computed(() => localSave.value),
             reportType: activeReportType,
             cacheVersion,
             pendingSubmissionId,
@@ -264,25 +288,32 @@ function createEverhomesReportStore(reportType) {
             // Persistence configuration is resolved once when Pinia creates the
             // store, so this key must be static.
             key: config.storageKey,
+            // Outside a browser the host provides its own persistence driver.
+            storage: typeof window === 'undefined' ? undefined : storage,
 
             serializer: {
                 serialize(state) {
-                    return JSON.stringify({
-                        reportType:        state.reportType,
-                        cacheVersion:      state.cacheVersion,
-                        pendingSubmissionId: state.pendingSubmissionId,
-                        pendingGeneration: state.pendingSubmissionId ? state.pendingGeneration : null,
-                        setup:             state.setup,
-                        checklistSections: state.checklistSections,
-                        checklistData:     serialiseChecklistData(state.checklistData),
-                        marketingPhotos:   Object.fromEntries(
-                            Object.entries(state.marketingPhotos ?? {}).map(([slot, photos]) => [
-                                slot,
-                                serialisePhotos(photos),
-                            ])
-                        ),
-                        // activeUploadCount excluded — session-only
-                    })
+                    try {
+                        return JSON.stringify({
+                            reportType:        state.reportType,
+                            cacheVersion:      state.cacheVersion,
+                            pendingSubmissionId: state.pendingSubmissionId,
+                            pendingGeneration: state.pendingSubmissionId ? state.pendingGeneration : null,
+                            setup:             state.setup,
+                            checklistSections: state.checklistSections,
+                            checklistData:     serialiseChecklistData(state.checklistData),
+                            marketingPhotos:   Object.fromEntries(
+                                Object.entries(state.marketingPhotos ?? {}).map(([slot, photos]) => [
+                                    slot,
+                                    serialisePhotos(photos),
+                                ])
+                            ),
+                            // activeUploadCount excluded — session-only
+                        })
+                    } catch (error) {
+                        localSave.value = 'failed'
+                        throw error
+                    }
                 },
 
                 deserialize(raw) {
@@ -324,13 +355,11 @@ const useHandoverReportStore = createEverhomesReportStore('handover')
 function migrateLegacyUnkeyedCache(reportType) {
     if (typeof window === 'undefined') return
     const config = REPORT_STORE_CONFIG[reportType]
-    if (window.localStorage.getItem(config.storageKey)) return
-
-    const legacyKey = 'everhomes_report_unkeyed'
-    const raw = window.localStorage.getItem(legacyKey)
-    if (!raw) return
-
     try {
+        if (window.localStorage.getItem(config.storageKey)) return
+        const legacyKey = 'everhomes_report_unkeyed'
+        const raw = window.localStorage.getItem(legacyKey)
+        if (!raw) return
         const legacy = JSON.parse(raw)
         if (legacy.reportType === reportType) {
             window.localStorage.setItem(config.storageKey, raw)

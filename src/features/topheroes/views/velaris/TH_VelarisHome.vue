@@ -30,13 +30,11 @@
             </div>
 
             <div class="flex items-center space-x-4">
-                <RouterLink to="velaris/events" class="text-white/80 hover:text-white transition-colors px-2">Events
+                <RouterLink to="/topheroes/velaris/events" class="text-white/80 hover:text-white transition-colors px-2">Events
                 </RouterLink>
-                <RouterLink to="events" class="text-white/80 hover:text-white transition-colors px-2">Guides
+                <RouterLink to="/topheroes/events" class="text-white/80 hover:text-white transition-colors px-2">Guides
                 </RouterLink>
-                <RouterLink to="velaris/members" class="text-white/80 hover:text-white transition-colors px-2">Members
-                </RouterLink>
-                <RouterLink to="velaris/admin"
+                <RouterLink to="/topheroes/velaris/admin"
                     class="ml-2 flex items-center space-x-1 px-3 py-1 bg-white/10 hover:bg-white/20 border border-white/20 rounded-lg transition-all group">
                     <span>Admin</span>
                     <svg xmlns="http://www.w3.org/2000/svg"
@@ -69,7 +67,7 @@
             </p>
 
             <div class="flex flex-wrap justify-center gap-4 mt-8 animate-fade-in-delay-2">
-                <RouterLink to="velaris/events"
+                <RouterLink to="/topheroes/velaris/events"
                     class="inline-flex items-center bg-gradient-to-r from-pink-600 to-violet-600 hover:from-pink-500 hover:to-violet-500 text-white text-lg font-semibold px-6 py-3 rounded-xl shadow-glow-pink transition-all duration-300 group">
                     <span>🔥 Check Events</span>
                     <svg xmlns="http://www.w3.org/2000/svg"
@@ -130,7 +128,7 @@
                 <h3 class="text-2xl font-bold mb-2 text-pink-300">Live Event Tracking</h3>
                 <p class="text-white/80">Stay updated with our real-time data on server-wide events and member progress.
                 </p>
-                <RouterLink to="velaris/events" class="inline-flex items-center mt-4 text-pink-400 hover:text-pink-300 group">
+                <RouterLink to="/topheroes/velaris/events" class="inline-flex items-center mt-4 text-pink-400 hover:text-pink-300 group">
                     <span>View events</span>
                     <svg xmlns="http://www.w3.org/2000/svg"
                         class="h-4 w-4 ml-1 transition-transform group-hover:translate-x-1" fill="none"
@@ -209,16 +207,6 @@
                         </svg>
                         <span>Join Us on Discord</span>
                     </a>
-                    <RouterLink to="topheroes/velaris/apply"
-                        class="inline-flex items-center px-8 py-3 text-lg font-semibold border border-purple-500 text-white rounded-xl hover:bg-purple-500/20 transition-all group">
-                        <span>Apply to Guild</span>
-                        <svg xmlns="http://www.w3.org/2000/svg"
-                            class="h-5 w-5 ml-2 transition-transform group-hover:translate-x-1" fill="none"
-                            viewBox="0 0 24 24" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
-                                d="M13 7l5 5m0 0l-5 5m5-5H6" />
-                        </svg>
-                    </RouterLink>
                 </div>
             </div>
         </section>

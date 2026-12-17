@@ -31,7 +31,6 @@
 </template>
 
 <script setup>
-import { defineEmits } from "vue";
 import SidebarItem from "./Item.vue";
 
 defineProps({

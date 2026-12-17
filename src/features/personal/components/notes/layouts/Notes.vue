@@ -10,15 +10,15 @@
 
     <NoteMain
       ref="noteMainRef"
-      :note-content="noteContent"
+      :selected-note="selectedNote"
       :is-saving="isSaving"
-      @update-content="handleContentUpdate"
+      @update-note="$emit('update-note', $event)"
     />
   </div>
 </template>
 
 <script setup>
-import { defineEmits, ref } from "vue";
+import { ref } from "vue";
 import NoteHeader from "../main/NoteHeader.vue";
 import NoteMain from "../main/NoteMain.vue";
 
@@ -26,21 +26,16 @@ const props = defineProps({
   selectedNote: Object,
   isDarkMode: Boolean,
   formatTime: Function,
-  noteContent: String,
   isSaving: Boolean,
 });
 
-const emit = defineEmits([
+defineEmits([
   "toggle-theme",
   "toggle-sidebar",
-  "update:noteContent",
+  "update-note",
 ]);
 
 const noteMainRef = ref(null);
-
-const handleContentUpdate = (updatedContent) => {
-  emit("update:noteContent", updatedContent);
-};
 
 const focusEditor = () => {
   noteMainRef.value?.focusEditor();
