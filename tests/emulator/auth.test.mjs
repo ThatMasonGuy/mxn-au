@@ -139,6 +139,7 @@ test('extension login shares recovery, handles network errors and honours its de
   await heading(page, 'Reset your password')
   assert.equal(new URL(page.url()).pathname, '/ext/forgot-password')
   await link(page, 'Back to sign in').click()
+  await heading(page, 'Sign in')
   assert.equal(await emailField(page).inputValue(), email)
   await passwordField(page).fill('old6pw')
   await page.route('**/accounts:signInWithPassword*', route => route.abort(), { times: 1 })
@@ -151,6 +152,7 @@ test('extension login shares recovery, handles network errors and honours its de
 test('a slow profile keeps the signup locked until ready and sign-out clears the same form', async t => {
   const page = await open(t, '/ext/login')
   await link(page, 'Create an account').click()
+  await heading(page, 'Create an account')
   await enter(page, address())
   const requests = []
   page.on('request', request => {
