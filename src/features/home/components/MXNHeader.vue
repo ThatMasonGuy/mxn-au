@@ -20,10 +20,9 @@
                 </span>
             </a>
 
-            <!-- Desktop Navigation -->
-            <nav class="hidden md:flex items-center gap-8">
+            <nav class="ml-auto flex items-center gap-4 lg:gap-8">
                 <button v-for="link in links" :key="link.href" @click="scrollToSection(link.href)"
-                    class="relative text-white/80 hover:text-white transition-colors duration-200 group text-sm font-medium">
+                    class="relative hidden md:block text-white/80 hover:text-white transition-colors duration-200 group text-sm font-medium">
                     <span class="flex items-center gap-1.5">
                         <component :is="link.icon" class="w-4 h-4" />
                         {{ link.label }}
@@ -32,9 +31,14 @@
                         class="absolute -bottom-1 left-0 h-0.5 w-0 bg-gradient-to-r from-indigo-400 to-purple-400 group-hover:w-full transition-all duration-300 rounded-full"></span>
                 </button>
 
-                <!-- CTA Button -->
+                <RouterLink to="/login"
+                    class="flex min-h-9 items-center gap-1.5 rounded text-sm font-medium text-white/90 hover:text-white focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-purple-300">
+                    <UserRound class="size-4" aria-hidden="true" />
+                    {{ main.isAuthenticated ? 'Account' : 'Sign in' }}
+                </RouterLink>
+
                 <button @click="scrollToSection('#contact')"
-                    class="relative group overflow-hidden px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-600 hover:to-purple-600 transition-all duration-300 shadow-lg hover:shadow-purple-500/50">
+                    class="relative hidden md:block group overflow-hidden px-4 py-2 rounded-lg bg-gradient-to-r from-indigo-500 to-purple-500 hover:from-indigo-600 hover:to-purple-600 transition-all duration-300 shadow-lg hover:shadow-purple-500/50">
                     <span class="relative z-10 flex items-center gap-2 text-white text-sm font-semibold">
                         <MessageCircle class="w-4 h-4" />
                         Get in Touch
@@ -45,7 +49,7 @@
             <!-- Mobile Menu Button -->
             <Drawer>
                 <DrawerTrigger as-child>
-                    <button class="flex md:hidden items-center justify-center group">
+                    <button aria-label="Open navigation" class="ml-4 flex size-9 md:hidden items-center justify-center group">
                         <div class="relative">
                             <div class="absolute inset-0 bg-gradient-to-r from-indigo-500 to-purple-500 rounded-lg blur-sm opacity-0 group-hover:opacity-50 transition-opacity"></div>
                             <Menu class="relative w-6 h-6 text-white/80 group-hover:text-white transition-colors" />
@@ -89,6 +93,8 @@
 
 <script setup>
 import { ref, onMounted, onBeforeUnmount } from 'vue'
+import { RouterLink } from 'vue-router'
+import { useMainStore } from '@/shared/stores/useMainStore'
 import { Drawer, DrawerTrigger, DrawerContent, DrawerClose, DrawerTitle, DrawerDescription } from '@/shared/components/ui/drawer'
 import { 
     Code2, 
@@ -97,9 +103,11 @@ import {
     Sparkles, 
     GitFork as Github,
     MessageCircle,
+    UserRound,
     Menu
 } from '@lucide/vue'
 
+const main = useMainStore()
 const isHidden = ref(false)
 let lastScrollY = window.scrollY
 

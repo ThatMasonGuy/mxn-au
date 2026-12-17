@@ -1,8 +1,25 @@
 // src/routers/modules/mainRoutes.js
 import { ROLES } from '@/shared/constants/roles'
 
-// REMOVED: import ComingSoon from '@/features/home/views/MXNHome.vue'
-// This was loading MXNHome.vue eagerly even though you're using lazy loading below!
+const accountPage = () => import('@/features/system/views/Login.vue')
+
+function accountRoute(path, name, accountMode, title, alias = []) {
+    return {
+        path, name, alias, component: accountPage,
+        meta: {
+            accountMode, title, layout: 'default', noindex: true,
+            requiresAuth: false, drawerVisible: false, requiresOverlay: false,
+            description: 'Access your Tempest ID for MXN tools and games.'
+        },
+        beforeEnter(to) {
+            if (location.origin === 'https://mxn-au.web.app' && to.query.returnToMxn === '1') {
+                const target = to.path.startsWith('/ext/') ? '/ext/login?source=extension' : '/login'
+                location.replace('https://mxn.au' + target)
+                return false
+            }
+        }
+    }
+}
 
 export default [
     {
@@ -175,22 +192,9 @@ export default [
             requiresOverlay: false,
         },
     },
-    {
-        path: '/login',
-        name: 'TempestID',
-        component: () => import('@/features/system/views/Login.vue'),
-        meta: {
-            requiresAuth: false,
-            role: null,
-            title: 'Tempest ID Login',
-            drawerRanking: null,
-            drawerVisible: false,
-            layout: 'default',
-            description: 'Use your TempestID to login.',
-            badge: '',
-            requiresOverlay: false,
-        },
-    },
+    accountRoute('/login', 'TempestID', 'login', 'Sign in to Tempest ID'),
+    accountRoute('/login/signup', 'TempestSignup', 'signup', 'Create a Tempest ID', ['/signup']),
+    accountRoute('/login/forgot-password', 'TempestReset', 'reset', 'Reset your password', ['/forgot-password']),
     {
         path: '/unauth',
         name: 'Unauthorized',
@@ -207,22 +211,9 @@ export default [
             requiresOverlay: false,
         },
     },
-    {
-        path: '/ext/login',
-        name: 'ExtensionTempestID',
-        component: () => import('@/features/system/views/extensions/Login.vue'),
-        meta: {
-            requiresAuth: false,
-            role: null,
-            title: 'Tempest ID Login',
-            drawerRanking: null,
-            drawerVisible: false,
-            layout: 'default',
-            description: 'Page under construction.',
-            badge: '',
-            requiresOverlay: false,
-        },
-    },
+    accountRoute('/ext/login', 'ExtensionTempestID', 'login', 'Sign in to Tempest ID'),
+    accountRoute('/ext/signup', 'ExtensionSignup', 'signup', 'Create a Tempest ID'),
+    accountRoute('/ext/forgot-password', 'ExtensionReset', 'reset', 'Reset your password'),
     {
         path: '/analytics',
         name: 'AnalyticsPreferences',

@@ -9,8 +9,8 @@
       <TopHeroesHeader v-if="showTopHeroesOverlay && layout === 'default'" />
       <TopHeroesAdminHeader v-else-if="showTopHeroesOverlay && layout === 'admin'" />
 
-      <Toaster />
-      <AnalyticsNotice />
+      <Toaster :viewport-class="route.name === 'MXNHome' ? 'top-[4.25rem]' : undefined" />
+      <AnalyticsNotice v-if="!route.meta.accountMode" />
 
       <!-- Page Content -->
       <div class="flex-grow">
@@ -21,7 +21,7 @@
           </ProfessionalLayout>
 
           <!-- Default Rendering -->
-          <component v-else :is="Component" :key="route.fullPath" ref="pageRef" class="min-h-screen w-full" :class="{
+          <component v-else :is="Component" :key="route.meta.accountMode ? 'account' : route.fullPath" ref="pageRef" class="min-h-screen w-full" :class="{
             'pt-28 pb-32': showTopHeroesOverlay && (layout === 'default' || layout === 'admin')
           }" />
         </router-view>

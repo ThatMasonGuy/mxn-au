@@ -1,10 +1,11 @@
 <template>
   <aside
     v-if="showNotice"
-    class="fixed inset-x-3 bottom-3 z-[100] mx-auto max-w-3xl rounded-2xl border border-white/15 bg-zinc-950/95 p-4 text-white shadow-2xl backdrop-blur-xl sm:p-5"
+    class="mx-auto max-w-3xl rounded-2xl border border-white/15 bg-zinc-950/95 p-4 text-white shadow-2xl backdrop-blur-xl sm:p-5"
+    :class="inline ? 'w-full' : 'fixed inset-x-3 bottom-3 z-[100]'"
     aria-label="Google Analytics choice"
   >
-    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div class="flex flex-col gap-4" :class="{ 'sm:flex-row sm:items-center sm:justify-between': !inline }">
       <div class="max-w-xl">
         <p class="font-semibold">Help improve MXN?</p>
         <p class="mt-1 text-sm leading-6 text-zinc-300">
@@ -46,6 +47,8 @@ import {
   setOptionalAnalyticsEnabled,
   trackPageView,
 } from '@/shared/analytics/analyticsClient'
+
+defineProps({ inline: Boolean })
 
 const route = useRoute()
 const visible = ref(!getOptionalAnalyticsPreference().choiceMade)

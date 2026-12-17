@@ -1,12 +1,13 @@
 // @/shared/stores/useMainStore.js
 import { ref, computed } from 'vue'
 import { defineStore } from 'pinia'
-import { createMainPersistence } from './persistencePolicies'
+import { clearLegacyAuth } from './persistencePolicies'
 
 export const useMainStore = defineStore('main', () => {
+  // Only Firebase restores a session. A saved profile cannot establish access.
+  clearLegacyAuth()
   const user = ref(null)
   const token = ref(null)
-  const rememberMe = ref(false)
 
   // Computed helpers
   const isAuthenticated = computed(() => !!user.value)
@@ -14,10 +15,9 @@ export const useMainStore = defineStore('main', () => {
   const hasRole = computed(() => (role) => userRoles.value.includes(role))
   const hasPermission = computed(() => (permission) => user.value?.permissions?.[permission] || false)
 
-  async function setUser({ user: authUser, token: userToken, rememberMe: remember }) {
+  function setUser({ user: authUser, token: userToken }) {
     user.value = authUser
     token.value = userToken
-    rememberMe.value = remember
   }
 
   function updateUser(updates) {
@@ -29,14 +29,12 @@ export const useMainStore = defineStore('main', () => {
   function clearAuth() {
     user.value = null
     token.value = null
-    rememberMe.value = false
   }
 
   return {
     // State
     user,
     token,
-    rememberMe,
     // Computed
     isAuthenticated,
     userRoles,
@@ -47,6 +45,4 @@ export const useMainStore = defineStore('main', () => {
     updateUser,
     clearAuth
   }
-}, {
-  persist: createMainPersistence(localStorage)
 })

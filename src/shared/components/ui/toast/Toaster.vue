@@ -4,6 +4,7 @@ import { useToast } from './use-toast'
 import { Toast, ToastClose, ToastDescription, ToastProvider, ToastTitle, ToastViewport } from '.'
 
 const { toasts } = useToast()
+defineProps<{ viewportClass?: string }>()
 </script>
 
 <template>
@@ -25,6 +26,6 @@ const { toasts } = useToast()
       </div>
       <component :is="toast.action" />
     </Toast>
-    <ToastViewport />
+    <ToastViewport :class="viewportClass" />
   </ToastProvider>
 </template>

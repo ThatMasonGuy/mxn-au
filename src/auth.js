@@ -1,225 +1,176 @@
-// @/auth.js
-import { auth, firestore } from './firebase'
+import { ref } from 'vue'
 import {
-    signInWithEmailAndPassword,
-    onAuthStateChanged,
-    createUserWithEmailAndPassword
+    browserLocalPersistence, browserSessionPersistence, createUserWithEmailAndPassword,
+    onAuthStateChanged, sendPasswordResetEmail, setPersistence, signInWithEmailAndPassword
 } from 'firebase/auth'
-import { doc, getDoc, collection, addDoc, serverTimestamp, updateDoc } from 'firebase/firestore'
+import { addDoc, collection, doc, increment, serverTimestamp, updateDoc } from 'firebase/firestore'
+import { auth, firestore } from './firebase'
 import { useMainStore } from '@/shared/stores/useMainStore'
-import { useCreateNewUser } from '@/shared/utils/useCreateNewUser'
+import { trackAnalyticsEvent } from '@/shared/analytics/analyticsClient'
+import { loadOrCreateProfile } from '@/shared/utils/loadOrCreateProfile'
+import { newPasswordError, resetContinueUrl } from '@/shared/utils/authPolicy'
 import router from './router'
 
-const passwordRegex = /^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&#%^&/.,><';":])[A-Za-z\d@$!%*?&#%^&/.,><';":]{8,}$/
+const isExtension = () => location.pathname.startsWith('/ext/') ||
+    new URLSearchParams(location.search).get('source') === 'extension'
 
-const isValidEmail = (value) => {
-    if (typeof value !== 'string') return false
-
-    const email = value.trim()
-    if (email.length === 0 || email.length > 254 || /\s/.test(email)) return false
-
-    const atIndex = email.indexOf('@')
-    if (atIndex <= 0 || atIndex !== email.lastIndexOf('@') || atIndex > 64) return false
-
-    const domain = email.slice(atIndex + 1)
-    const dotIndex = domain.lastIndexOf('.')
-    return dotIndex > 0 && dotIndex < domain.length - 2
-}
-
-// --- Login Tracking Helper ---
-const trackLogin = async (uid, type = 'login') => {
-    try {
-        const loginsRef = collection(firestore, `users/${uid}/logins`)
-        await addDoc(loginsRef, {
-            type,
-            timestamp: serverTimestamp(),
-            userAgent: navigator.userAgent,
-            source: window.location.href.includes('source=extension') ? 'extension' : 'web',
-            ipInfo: {
-                timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-                locale: navigator.language || 'en-AU'
-            }
-        })
-    } catch (error) {
-        console.warn('[trackLogin] Failed to track login:', error)
-    }
-}
-
-// --- Sign Up ---
-export const signUp = async (userData) => {
-    const { email, password, confirmPassword, ...profileData } = userData
-
-    if (!email || !password || !confirmPassword) {
-        throw new Error('Please fill in all required fields.')
-    }
-    if (!isValidEmail(email)) {
-        throw new Error('Invalid email address.')
-    }
-    if (password.length > 128) {
-        throw new Error('Password must be 128 characters or fewer.')
-    }
-    if (!passwordRegex.test(password)) {
-        throw new Error('Password does not meet complexity requirements.')
-    }
-    if (password !== confirmPassword) {
-        throw new Error('Passwords do not match.')
-    }
-
-    try {
-        const { user } = await createUserWithEmailAndPassword(auth, email, password)
-        await useCreateNewUser(user, profileData)
-
-        void import('@/shared/analytics/analyticsClient')
-            .then(({ trackAnalyticsEvent }) => trackAnalyticsEvent('sign_up', { method: 'password' }))
-            .catch(error => console.warn('[Analytics] Sign-up event was not recorded:', error))
-
-        return user
-    } catch (error) {
-        console.error('[signUp] Error:', error)
-        throw new Error(error.message || 'Error creating account.')
-    }
-}
-
-// --- Sign In ---
-export const signIn = async (email, password, rememberMe = false) => {
-    try {
-        const { user } = await signInWithEmailAndPassword(auth, email, password)
-        sessionStorage.setItem('auth_remember_me', rememberMe.toString())
-        await trackLogin(user.uid, 'login')
-
-        void import('@/shared/analytics/analyticsClient')
-            .then(({ trackAnalyticsEvent }) => trackAnalyticsEvent('login', { method: 'password' }))
-            .catch(error => console.warn('[Analytics] Login event was not recorded:', error))
-
-        return user
-    } catch (error) {
-        console.error('[signIn] Error:', error)
-        throw error
-    }
-}
-
-// --- Sign Out ---
-export const signOut = async () => {
-    const mainStore = useMainStore()
-    const uid = mainStore.user?.uid
-
-    try {
-        if (uid) {
-            await trackLogin(uid, 'logout')
-        }
-        await auth.signOut()
-
-        router.push('/login')
-    } catch (error) {
-        console.error('[signOut] Error:', error)
-        throw error
-    }
-}
-
-// --- Single Source of Truth for Auth State ---
-let authInitialized = false
-let authInitPromise = null
-let lastAuthenticatedUid = null
-
-onAuthStateChanged(auth, async (user) => {
-    const mainStore = useMainStore()
-
-    if (user) {
-        try {
-            const userDoc = await getDoc(doc(firestore, 'users', user.uid))
-
-            if (!userDoc.exists()) {
-                console.error('[Auth] User profile not found in Firestore')
-                await auth.signOut()
-                return
-            }
-
-            const profile = userDoc.data()
-            const token = await user.getIdToken(true)
-            const rememberMe = sessionStorage.getItem('auth_remember_me') === 'true'
-            sessionStorage.removeItem('auth_remember_me')
-
-            let updatedProfile = profile
-            if (lastAuthenticatedUid !== user.uid) {
-                updatedProfile = {
-                    ...profile,
-                    lastLogin: new Date().toISOString(),
-                    loginCount: (profile.loginCount || 0) + 1
-                }
-
-                try {
-                    await updateDoc(doc(firestore, 'users', user.uid), {
-                        lastLogin: updatedProfile.lastLogin,
-                        loginCount: updatedProfile.loginCount
-                    })
-                } catch (err) {
-                    console.warn('[Auth] Failed to update login info:', err)
-                }
-
-                lastAuthenticatedUid = user.uid
-            }
-
-            await mainStore.setUser({
-                user: {
-                    uid: user.uid,
-                    email: user.email,
-                    ...updatedProfile
-                },
-                token,
-                rememberMe
-            })
-            if (window.location.href.includes('source=extension')) {
-                await sendAuthToExtension()
-            }
-
-        } catch (error) {
-            console.error('[Auth] Error loading user profile:', error)
-            await auth.signOut()
-        }
-    } else {
-        mainStore.clearAuth()
-        lastAuthenticatedUid = null
-    }
-
-    authInitialized = true
-})
-
-export const waitForAuth = () => {
-    if (authInitPromise) return authInitPromise
-
-    authInitPromise = new Promise((resolve) => {
-        if (authInitialized) {
-            resolve()
-        } else {
-            const unsubscribe = onAuthStateChanged(auth, () => {
-                unsubscribe()
-                resolve()
-            })
+async function trackLogin(uid, type) {
+    return addDoc(collection(firestore, 'users', uid, 'logins'), {
+        type,
+        timestamp: serverTimestamp(),
+        userAgent: navigator.userAgent,
+        source: isExtension() ? 'extension' : 'web',
+        ipInfo: {
+            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            locale: navigator.language || 'en-AU'
         }
     })
-
-    return authInitPromise
 }
 
-// Extension helper
-const sendAuthToExtension = async () => {
-    const EXTENSION_ID = "ppbpipbkkmndolmdbakacjomopaagldo"
-    const user = auth.currentUser
+async function recordSignup(profile) {
+    await addDoc(collection(firestore, 'users', profile.uid, 'userEvents'), {
+        type: 'account_created',
+        timestamp: serverTimestamp(),
+        data: {
+            provider: profile.provider,
+            areas: Object.keys(profile.areas).filter(area => profile.areas[area]),
+            device: navigator.userAgent,
+            locale: profile.locale,
+            timezone: profile.timezone
+        }
+    })
+    const { startTrackingSession } = await import('@/shared/utils/useTrackingSession')
+    await startTrackingSession(profile.uid)
+}
 
-    if (!user || !window.chrome?.runtime?.sendMessage) return
+function optionalFailure(error) {
+    console.warn('[Auth] Could not record account activity', error.code)
+}
 
+export const profileUnavailable = ref(false)
+let session = null
+
+function clearSession() {
+    session = null
+    profileUnavailable.value = false
+    useMainStore().clearAuth()
+}
+
+async function openSession(attempt) {
+    const { user } = attempt
+    let timer
     try {
-        const token = await user.getIdToken()
-        chrome.runtime.sendMessage(EXTENSION_ID, {
-            type: "TOKEN_RECEIVED",
-            token,
-            email: user.email,
-            uid: user.uid,
+        const deadline = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('Profile timed out')), 15000)
         })
+        const [{ profile, created }, token] = await Promise.race([
+            Promise.all([loadOrCreateProfile(user), user.getIdToken()]),
+            deadline
+        ])
+
+        // A sign-out or another sign-in may have overtaken this read.
+        if (attempt !== session || user !== auth.currentUser) return false
+
+        if (!created) {
+            profile.lastLogin = new Date().toISOString()
+            profile.loginCount = (profile.loginCount || 0) + 1
+            void updateDoc(doc(firestore, 'users', user.uid), {
+                lastLogin: profile.lastLogin,
+                loginCount: increment(1)
+            }).catch(optionalFailure)
+        }
+        useMainStore().setUser({ user: { ...profile, uid: user.uid, email: user.email }, token })
+
+        if (created) {
+            void trackLogin(user.uid, 'signup').catch(optionalFailure)
+            void recordSignup(profile).catch(optionalFailure)
+        }
+        if (isExtension()) sendAuthToExtension(user, token)
+        return true
     } catch (error) {
-        console.error('[sendAuthToExtension] Failed:', error)
+        if (attempt === session && auth.currentUser === user) {
+            profileUnavailable.value = true
+            console.warn('[Auth] Profile unavailable', error.code || error.name)
+        }
+        return false
+    } finally {
+        clearTimeout(timer)
     }
 }
 
-// Export utilities
-export { isValidEmail, passwordRegex }
+// Firebase can notify the observer before the credential promise resolves.
+// Both the form and router must await the very same profile load.
+function sessionFor(user) {
+    if (user !== auth.currentUser) return Promise.resolve(false)
+    if (session?.user === user) return session.ready
+    clearSession()
+    session = { user }
+    session.ready = openSession(session)
+    return session.ready
+}
+
+onAuthStateChanged(auth, user => {
+    if (user !== auth.currentUser) return
+    if (user) void sessionFor(user)
+    else clearSession()
+})
+
+export async function waitForAuth() {
+    await auth.authStateReady()
+    if (auth.currentUser) await sessionFor(auth.currentUser)
+}
+
+export async function retryProfile() {
+    if (!auth.currentUser) return false
+    if (profileUnavailable.value) session = null
+    return sessionFor(auth.currentUser)
+}
+
+async function authenticate(method, email, password, rememberMe) {
+    await setPersistence(auth, rememberMe ? browserLocalPersistence : browserSessionPersistence)
+    const { user } = await method(auth, email.trim(), password)
+    const signingUp = method === createUserWithEmailAndPassword
+    if (!signingUp) void trackLogin(user.uid, 'login').catch(optionalFailure)
+    void trackAnalyticsEvent(signingUp ? 'sign_up' : 'login', { method: 'password' }).catch(optionalFailure)
+
+    return sessionFor(user)
+}
+
+export function signUp(email, password, rememberMe = false) {
+    const message = newPasswordError(password)
+    if (message) throw new Error(message)
+    return authenticate(createUserWithEmailAndPassword, email, password, rememberMe)
+}
+
+export function signIn(email, password, rememberMe = false) {
+    return authenticate(signInWithEmailAndPassword, email, password, rememberMe)
+}
+
+export async function requestPasswordReset(email) {
+    try {
+        await sendPasswordResetEmail(auth, email.trim(), {
+            url: resetContinueUrl(location.origin, isExtension())
+        })
+    } catch (error) {
+        // Keep the same response even on projects without email privacy protection.
+        if (error.code !== 'auth/user-not-found') throw error
+    }
+}
+
+export async function signOut() {
+    if (auth.currentUser) void trackLogin(auth.currentUser.uid, 'logout').catch(optionalFailure)
+    await auth.signOut()
+    clearSession()
+    await router.replace('/login')
+}
+
+function sendAuthToExtension(user, token) {
+    if (!window.chrome?.runtime?.sendMessage) return
+    try {
+        chrome.runtime.sendMessage('ppbpipbkkmndolmdbakacjomopaagldo', {
+            type: 'TOKEN_RECEIVED', token, email: user.email, uid: user.uid
+        })?.catch(optionalFailure)
+    } catch (error) {
+        console.warn('[Auth] Extension unavailable', error.name)
+    }
+}

@@ -9,7 +9,7 @@ import {
   serverIdFromBotProxyPath,
 } from '../functions/api/botProxyPolicy.mjs'
 import {
-  createMainPersistence,
+  clearLegacyAuth,
   createTranslateBotPersistence,
   createTranslatePersistence,
 } from '../src/shared/stores/persistencePolicies.js'
@@ -31,16 +31,14 @@ function removalStorage() {
   }
 }
 
-test('browser persistence policies exclude and clear Firebase and translation credentials', () => {
-  const localStorage = {}
-  const mainPolicy = createMainPersistence(localStorage)
-  const mainStore = persistenceStore({ token: 'firebase-id-token' })
-  assert.equal(mainPolicy.storage, localStorage)
-  assert.deepEqual(mainPolicy.pick, ['user', 'rememberMe'])
-  mainPolicy.afterHydrate({ store: mainStore })
-  assert.equal(mainStore.token, null)
-  assert.equal(mainStore.persistCalls, 1)
+test('upgrading clears the legacy local profile and Firebase token without removing other preferences', () => {
+  const storage = removalStorage()
+  clearLegacyAuth(storage)
+  assert.deepEqual(storage.removed, ['main'])
+})
 
+test('browser persistence excludes and clears translation credentials', () => {
+  const localStorage = {}
   const translatePolicy = createTranslatePersistence(localStorage)
   const translateStore = persistenceStore({ apiKey: 'translation-api-key' })
   assert.equal(translatePolicy.storage, localStorage)

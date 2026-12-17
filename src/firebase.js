@@ -1,7 +1,7 @@
 // src/firebase.js
 import { initializeApp, setLogLevel } from "firebase/app";
-import { getFirestore } from "firebase/firestore";
-import { getAuth } from "firebase/auth";
+import { connectFirestoreEmulator, getFirestore } from "firebase/firestore";
+import { connectAuthEmulator, getAuth } from "firebase/auth";
 import { getDatabase } from "firebase/database";
 import { getFunctions } from "firebase/functions";
 import { getStorage } from "firebase/storage";
@@ -22,6 +22,10 @@ setLogLevel('warning');
 
 const firestore = getFirestore(firebaseApp);
 const auth = getAuth(firebaseApp);
+if (import.meta.env.DEV && firebaseConfig.projectId === 'demo-mxn-auth') {
+  connectAuthEmulator(auth, 'http://127.0.0.1:19099', { disableWarnings: true });
+  connectFirestoreEmulator(firestore, '127.0.0.1', 18080);
+}
 const realTimeDb = getDatabase(firebaseApp);
 const functions = getFunctions(firebaseApp, 'australia-southeast1');
 const storage = getStorage(firebaseApp);

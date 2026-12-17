@@ -13,12 +13,6 @@ export function checkRouteAccess(to) {
 
     // Auth required but not authenticated
     if (to.meta.requiresAuth && !store.isAuthenticated) {
-        toast({
-            title: 'Authentication required',
-            description: 'Please log in to continue.',
-            variant: 'warning',
-        })
-
         return {
             blocked: true,
             redirect: {

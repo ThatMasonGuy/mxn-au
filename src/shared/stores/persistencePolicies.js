@@ -1,4 +1,3 @@
-export const MAIN_PERSISTED_FIELDS = Object.freeze(['user', 'rememberMe'])
 export const TRANSLATE_PERSISTED_FIELDS = Object.freeze([
   'selectedLanguage',
   'fromLanguage',
@@ -9,14 +8,12 @@ export const TRANSLATE_PERSISTED_FIELDS = Object.freeze([
 ])
 export const TRANSLATE_BOT_PERSISTED_FIELDS = Object.freeze(['discordUser', 'sessionId'])
 
-export function createMainPersistence(storage) {
-  return {
-    storage,
-    pick: [...MAIN_PERSISTED_FIELDS],
-    afterHydrate: ({ store }) => {
-      store.token = null
-      store.$persist()
-    },
+export function clearLegacyAuth(storage) {
+  try {
+    const target = storage ?? window.localStorage
+    target.removeItem('main')
+  } catch {
+    // Storage may be unavailable when browsing privately.
   }
 }
 

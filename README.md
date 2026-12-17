@@ -156,6 +156,16 @@ npm run build
 npm run preview
 ```
 
+### Test Tempest ID in a browser
+Run from the repo root with the Firebase CLI and Java 21 installed. Install Chromium once after installing the npm dependencies.
+
+```bash
+npx playwright install chromium --only-shell
+npm run test:auth
+```
+
+This starts a temporary Vite server and local Firebase Auth and Firestore emulators for `demo-mxn-auth`. Playwright uses synthetic accounts and follows the emulator's reset links. The suite sends no email and leaves the live project unchanged.
+
 ### Run Cloud Functions emulator
 ```bash
 cd functions
